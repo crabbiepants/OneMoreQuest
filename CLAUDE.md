@@ -5,9 +5,10 @@ the map, a tracker grouped by zone, and quest areas and marks on the map and min
 
 - **The addon:** `addons/OneMoreQuest/`, in Lua, exactly as it goes into the game's `Interface\AddOns` folder (the
   game's `OneMoreQuest` folder is a junction to it). The simulator, the unit tests and the release all use it.
-- **The simulator:** AddonSim, a repo of its own (https://github.com/Vidlec/wow-client-sim), checked out beside this
-  one as `../AddonSim` and linked in with `bun link` (`node_modules/addonsim`). Its own guide for agents is
-  `node_modules/addonsim/AGENTS.md`.
+- **The simulator:** AddonSim, a shared checkout of https://github.com/Vidlec/wow-client-sim at
+  `~/Developer/wow-client-sim`, linked into this project with `bun link` (`node_modules/addonsim`). Its own guide
+  for agents is `node_modules/addonsim/AGENTS.md`. Use it for addon testing; do not use `wow-ui-sim`. Leave that
+  simulator's repository and local clone untouched.
 
 README.md lists the folders. This file says how to work in them.
 
@@ -220,6 +221,7 @@ bun addonsim shot [--frame <ref>]  # a PNG of the screen (prints its path): look
 bun addonsim eval '<lua>'          # Lua in the game: the steps (accept(844), click("Accept"), wait(1)), G = game globals
 bun addonsim state                 # character, position, quest log, chat
 bun addonsim test                  # the whole suite
+bun addonsim check                 # leaked globals, replaced game functions, blocked protected actions
 bun addonsim docs [step]           # every scenario step
 ```
 
@@ -271,16 +273,24 @@ skipped is said too.
 
 ## Setup on a fresh machine
 
+Use one AddonSim checkout for all WoW: Forever addon repositories. On this machine it is at
+`~/Developer/wow-client-sim`; reuse that checkout rather than cloning one per addon repo. If it is missing:
+
 ```
-git clone https://github.com/Vidlec/wow-client-sim.git AddonSim
-cd AddonSim && bun install && bun link && bun run tools:lua
-cd ../WowAddons && bun install
+git clone https://github.com/Vidlec/wow-client-sim.git ~/Developer/wow-client-sim
+cd ~/Developer/wow-client-sim && bun install && bun link && bun run tools:lua
+cd /path/to/OneMoreQuest && bun link addonsim && bun install
 ```
 
-AddonSim also needs LuaJIT (`winget install DEVCOM.LuaJIT`) and its first-run setup (the game's AddOns folder, the
-interface source, the game's files): `cd AddonSim && bun run start` once, then follow the page. Its settings are in
-`%APPDATA%\AddonSim\settings.json`; its downloaded data (`cache/`, `interface/`, `saved/`) is in its checkout. For the
-game itself, point the game's `Interface\AddOns\OneMoreQuest` at this repo's `addons/OneMoreQuest` (a junction).
+The `bun link addonsim` and `bun install` step is per project checkout; this repo already declares the local link in
+`package.json`. For a new addon repo without `addonsim.config.ts`, run `bun addonsim init` after linking, then review
+the generated config, scenario and agent instructions instead of overwriting project-specific files.
+
+AddonSim needs Bun and LuaJIT. Its first-run setup configures the game's AddOns folder, interface source and game files:
+run `bun run start` once from `~/Developer/wow-client-sim` and follow the setup page. On macOS its settings are in
+`~/Library/Application Support/AddonSim/settings.json`; on Windows they are in `%APPDATA%\AddonSim\settings.json`.
+Downloaded data (`cache/`, `interface/`, `saved/`) stays in the shared AddonSim checkout. For the game itself, point
+the game's `Interface\AddOns\OneMoreQuest` at this repo's `addons/OneMoreQuest` (a junction).
 
 ## Windows: links and deleting
 

@@ -25,12 +25,13 @@ local function composeNameList(questIds)
 end
 
 ---@param shouldSkipLog boolean? Leaves out the full-log warning, for lists where it would repeat on every row
+---@param player table? Eligibility data shared by rows in one drawing
 ---@return string[] warnings About accepting a quest that is not in the log yet
 ---@return table<number, { format: string, questId: number }> links For a warning naming one quest, by its index: the
 ---warning's text format (its "%s" the quest's name) and the quest, so a page can make the name a link to it
-function Warnings.getQuestWarnings(questId, shouldSkipLog)
+function Warnings.getQuestWarnings(questId, shouldSkipLog, player)
     local warnings, links = {}, {}
-    local player = ns.Availability.getPlayer()
+    player = player or ns.Availability.getPlayer()
     -- What the Spoilers choice lets these name: the quest a lead-in leads to is later in the story; the lead-ins and
     -- the other quests of a choice are quests to pick up. Held back, the warning still warns, naming none of them.
     local isStoryHidden = ns.Availability.isLaterHidden("quest")

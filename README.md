@@ -46,13 +46,16 @@ docs/                      API.md, the public API for other addons' authors; API
 
 ## Developing
 
-The addon is tested in AddonSim, a simulator of the client in a repository of its own, checked out beside this one.
+The addon is tested in AddonSim, a simulator of the client in a shared repository checkout at
+`~/Developer/wow-client-sim`. This repo's `addonsim.config.ts` describes its addons and scenarios.
 [CLAUDE.md](CLAUDE.md) has the commands; in short:
 
 ```
-git clone https://github.com/Vidlec/wow-client-sim.git AddonSim
-cd AddonSim && bun install && bun link && bun run tools:lua
-cd ../WowAddons && bun install
+# Once per machine, if the shared checkout is missing:
+git clone https://github.com/Vidlec/wow-client-sim.git ~/Developer/wow-client-sim
+cd ~/Developer/wow-client-sim && bun install && bun link && bun run tools:lua
+# Once per project checkout:
+cd /path/to/OneMoreQuest && bun link addonsim && bun install
 bun run lint            # StyLua and luacheck (Lua; every Forever global known), Biome (the tools' TypeScript)
 bun run typecheck       # the tools' TypeScript
 bun run test            # the unit tests, then every simulator scenario
