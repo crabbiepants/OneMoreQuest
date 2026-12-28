@@ -7,7 +7,7 @@ local CreateFrame = ns.CreateFrame -- (Core: frames made inside an open gamepad 
 -- names the culprit where the stack of a later refusal cannot. Only ever read: nothing of the game's is changed.
 local Gamepad = ns.Gamepad
 
-local SCAN_SECONDS, SCAN_MAX_VALUES = 0.25, 4000
+local SCAN_SECONDS, IDLE_SCAN_SECONDS, SCAN_MAX_VALUES = 0.25, 2.0, 4000
 -- The map's own gamepad fields: each looked at itself, then into
 local MAP_KEYS = {
     "currentFocus",
@@ -99,16 +99,18 @@ function Gamepad.watchGameTaint()
         return
     end
     taintScanner = CreateFrame("Frame")
-    local elapsedSince = 0
+    local elapsedSince, interval = 0, SCAN_SECONDS
     taintScanner:SetScript("OnUpdate", function(scanner, elapsed)
         elapsedSince = elapsedSince + elapsed
-        if elapsedSince < SCAN_SECONDS then
+        if elapsedSince < interval then
             return
         end
         elapsedSince = 0
         if not Gamepad.isGamepadUI() then
+            interval = IDLE_SCAN_SECONDS
             return
         end
+        interval = SCAN_SECONDS
         local found, taintedBy = findGameTaint()
         if found then
             ns.Timing.noteError(

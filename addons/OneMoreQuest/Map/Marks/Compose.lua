@@ -1994,34 +1994,53 @@ local function getMapGiverQuests(mapId)
     return quests
 end
 
-local warmedKey, warmedMapId -- every zone round this map is worked out for these quests to pick up (warmGivers)
+local warmedKey, warmedMapId, warmedBoundsKey, warmedZoneIds -- visible zones cached for warmGivers
 
----Works out one more zone's quests to pick up ahead of its being shown: of every zone joined onto a map (another
----addon's joined-up world), a zone a call, while the map is open and still. Zooming out to a continent then finds
----its forty zones' lists made, where the first drawing of it worked them out in a few long frames.
+local function boundsSignature(bounds)
+    if type(bounds) ~= "table" then
+        return ""
+    end
+    return tostring(bounds.left) .. ":" .. tostring(bounds.right)
+        .. ":" .. tostring(bounds.top) .. ":" .. tostring(bounds.bottom)
+end
+
+---Works out one more zone's quests to pick up ahead of its being shown: of the zones visible in a joined-up map
+---(another addon's joined-up world), a zone a call, while the map is open and still. Only visible bounds are warmed
+---(not EVERYWHERE) so opening a zone map doesn't churn all ~40 continent zones, and nil results are cached as NONE.
 ---@return boolean isWorking A zone was worked out (more may be left)
 function MapMarks.warmGivers(mapId)
     if not ns.Availability.isReady() or not ns.Availability.isShownOnMap() then
         return false
     end
-    local view = ns.MapPins.getView()
+    local view, bounds = ns.MapPins.getView()
     if not view or not mapId then
         return false
     end
     local options, changeKey = useGiverLists()
-    if warmedKey == changeKey and warmedMapId == mapId then
-        return false -- (all of them, for the quests as they are)
+    local boundsKey = boundsSignature(bounds)
+    if warmedKey == changeKey and warmedMapId == mapId and warmedBoundsKey == boundsKey then
+        return false -- (all visible zones warmed, for the quests as they are)
     end
-    local isFine, mapIds = pcall(view.getZoneMapIds, mapId, EVERYWHERE)
-    for _, zoneMapId in ipairs(isFine and type(mapIds) == "table" and mapIds or NONE) do
-        local areaId = ns.Database.getAreaId(zoneMapId)
-        local zoneId = areaId and ns.Database.getParentZoneId(areaId)
-        if zoneId and not giverQuestsByZone[zoneId] then
-            giverQuestsByZone[zoneId] = ns.Availability.getQuests(zoneId, options)
+    if warmedKey ~= changeKey or warmedMapId ~= mapId or warmedBoundsKey ~= boundsKey or not warmedZoneIds then
+        warmedZoneIds = {}
+        local isFine, mapIds = pcall(view.getZoneMapIds, mapId, bounds or EVERYWHERE)
+        local seen = {}
+        for _, zoneMapId in ipairs(isFine and type(mapIds) == "table" and mapIds or NONE) do
+            local areaId = ns.Database.getAreaId(zoneMapId)
+            local zoneId = areaId and ns.Database.getParentZoneId(areaId)
+            if zoneId and not seen[zoneId] then
+                seen[zoneId] = true
+                warmedZoneIds[#warmedZoneIds + 1] = zoneId
+            end
+        end
+    end
+    for _, zoneId in ipairs(warmedZoneIds) do
+        if not giverQuestsByZone[zoneId] then
+            giverQuestsByZone[zoneId] = ns.Availability.getQuests(zoneId, options) or NONE
             return true
         end
     end
-    warmedKey, warmedMapId = changeKey, mapId
+    warmedKey, warmedMapId, warmedBoundsKey = changeKey, mapId, boundsKey
     return false
 end
 

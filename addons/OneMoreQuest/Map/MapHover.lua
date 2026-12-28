@@ -874,12 +874,18 @@ function MapHover.create()
     frame:SetScript("OnEvent", function(_, _, key, isDown)
         MapHover.handleModifierChange(key, isDown)
     end)
-    local elapsedSeconds = 0
+    local elapsedSeconds, wasHoverActive = 0, false
     frame:SetScript("OnUpdate", function(_, elapsed)
         elapsedSeconds = elapsedSeconds + elapsed
         if elapsedSeconds >= CHECK_SECONDS then
             elapsedSeconds = 0
-            ns.Timing.measure("hover checks (map, minimap)", MapHover.updateBoth)
+            local active = (WorldMapFrame and WorldMapFrame:IsVisible())
+                or (Minimap and Minimap.IsMouseOver and Minimap:IsMouseOver())
+                or false
+            if active or wasHoverActive then
+                wasHoverActive = active
+                ns.Timing.measure("hover checks (map, minimap)", MapHover.updateBoth)
+            end
         end
     end)
     -- The game rebuilds its minimap tooltip every frame the cursor is on the minimap (Minimap_OnUpdate): ours
