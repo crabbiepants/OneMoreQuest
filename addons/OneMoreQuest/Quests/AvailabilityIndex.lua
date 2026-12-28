@@ -430,7 +430,8 @@ function AvailabilityIndex.build(handleBuilt)
     local questIds = ns.Database.getQuestIds()
     local newIndex = createIndex()
     local position, skippedCount = 0, 0
-    local function step()
+    local step
+    local function runSlice()
         -- A frame's share by the clock, not by a count: a count of 400 quests read some 20,000 fields of the database
         -- in one frame, a dozen frames running, and the first seconds after logging in stuttered. Where the game
         -- gives no clock (the tests), all at once.
@@ -455,6 +456,14 @@ function AvailabilityIndex.build(handleBuilt)
             then
                 break
             end
+        end
+    end
+    step = function()
+        -- Whole-DB scan passes through without filling Database.lua's 12k-entry cache.
+        if ns.Database.passThrough then
+            ns.Database.passThrough(runSlice)
+        else
+            runSlice()
         end
         if position < #questIds then
             C_Timer.After(0, step)

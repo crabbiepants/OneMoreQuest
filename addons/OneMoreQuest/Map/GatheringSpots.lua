@@ -125,8 +125,16 @@ local function build(kind, budget)
     end
     local nodes = ns.GatheringNodes and ns.GatheringNodes[kind] or {}
     local last = budget and math.min(#nodes, state.nextIndex + budget - 1) or #nodes
-    for index = state.nextIndex, last do
-        fileObject(state.grid, nodes[index])
+    local function fileSlice()
+        for index = state.nextIndex, last do
+            fileObject(state.grid, nodes[index])
+        end
+    end
+    -- Scanning every herb/ore spawn passes through so it doesn't evict the active DB cache.
+    if ns.Database.passThrough then
+        ns.Database.passThrough(fileSlice)
+    else
+        fileSlice()
     end
     state.nextIndex = last + 1
     state.isDone = state.nextIndex > #nodes

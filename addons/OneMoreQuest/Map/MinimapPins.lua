@@ -47,7 +47,7 @@ local ZOOMED_OUT_ICON_SCALE, ICON_FULL_YARDS, ICON_SMALLEST_YARDS = 0.75, 150, 2
 -- are as on the map now: an area's fill is light anyway, and a marker covers a few pixels.)
 local RIM = 0.94 -- how far out a rim pin sits, as a fraction of the radius
 local MOVE_SECONDS = 0.05 -- how often to check whether anything the minimap shows has changed
-local FULL_MOVE_SECONDS = 1 -- and placed again in any case, as often as this
+local FULL_MOVE_SECONDS = 5 -- and placed again in any case, as often as this
 local STATE_STEP_PIXELS = 0.5 -- the player's moves, as the minimap shows them, that place the marks again
 -- The minimap's shape, from GetMinimapShape (Forever's own minimap answers SQUARE; minimap addons give theirs):
 -- for each quarter whether its edge is round. Quarters as LibDBIcon and HereBeDragons number them, up positive: 1 lower
@@ -805,10 +805,13 @@ local function chooseAndDress(isShown)
     dressPins()
 end
 
+local lastSlidNorth, lastSlidWest, lastSlidScale
+
 refreshNow = function()
     if not frame then
         return
     end
+    lastSlidNorth, lastSlidWest, lastSlidScale = nil, nil, nil
     readRotating()
     local position = ns.Geometry.getPlayerPosition()
     composedAt = {
@@ -847,7 +850,7 @@ refreshNow = function()
     end
 end
 
-local FOREIGN_SCAN_SECONDS = 0.5 -- how often other addons' pins are looked for
+local FOREIGN_SCAN_SECONDS = 2.0 -- how often other addons' pins are looked for
 -- The game hands a frame's children over all at once, as values on Lua's stack, which holds a few thousand: a minimap
 -- another addon has filled past that ("stack overflow", at every move) is not looked through at all, and our marks
 -- then keep clear of the player and the party alone
@@ -1839,6 +1842,7 @@ end
 ---rim, the party's dots, the area edges cut round all of these. The land itself, with everything that stands on
 ---it, is slid every frame (MinimapPins.slide) and laid out only when it is chosen (refreshNow).
 function MinimapPins.move()
+    lastSlidNorth, lastSlidWest, lastSlidScale = nil, nil, nil
     local position = ns.Geometry.getPlayerPosition()
     local viewRadius = getViewRadius()
     local width = Minimap:GetWidth()
@@ -1922,6 +1926,10 @@ function MinimapPins.slide()
         return
     end
     local pixelsPerYard = lastMove.radius / lastMove.viewRadius
+    if north == lastSlidNorth and west == lastSlidWest and pixelsPerYard == lastSlidScale then
+        return
+    end
+    lastSlidNorth, lastSlidWest, lastSlidScale = north, west, pixelsPerYard
     placeCanvas(spotCanvas, north, west, pixelsPerYard)
     if lastMove.isAreaCanvas then
         placeCanvas(Shared.fillCanvas, north, west, pixelsPerYard)

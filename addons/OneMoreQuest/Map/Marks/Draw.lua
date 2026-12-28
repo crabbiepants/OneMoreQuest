@@ -633,7 +633,7 @@ local ZOOM_STILL_SECONDS = 0.12 -- how long the zoom stays put before the lines 
 -- once it shows past them they are drawn again for the new view (MapPins.isViewCovered)
 MapMarks.CULL_MARGIN = 0.25
 local EASE_SECONDS = 0.15 -- how long the marks take to reach the size a settled zoom gives them
-local WARM_SECONDS = 0.05 -- a zone's quests to pick up are worked out ahead this often at most (warmGivers)
+local WARM_SECONDS = 0.25 -- a zone's quests to pick up are worked out ahead this often at most (warmGivers)
 local PAN_CHECK_SECONDS = 0.25 -- how often a pan of the game's own map is looked at (OpenMap's says so itself)
 local MARKS_AGAIN_RATIO = 1.2 -- with the kept drawing, the quests' marks are laid out again once the zoom changed by this much
 

@@ -315,10 +315,17 @@ local function watchPress()
         return
     end
     state.padButtons = ns.Gamepad.makePadButtons("OneMoreQuestMapPad", { "PAD1" }, 2, handlePadDown, handlePadUp)
-    state.pressWatcher = CreateFrame("Frame")
+    state.pressWatcher = CreateFrame("Frame", nil, WorldMapFrame)
     state.pressWatcher:SetScript(
         "OnUpdate",
         ns.Timing.timed("pad map press watch (each frame)", function()
+            if not ns.Gamepad.isGamepadUI() then
+                if state.isPressBound then
+                    state.isPressBound = false
+                    state.padButtons.setKeys(nil)
+                end
+                return
+            end
             local isWanted = isPressWanted() or state.holdTimer ~= nil -- (kept while held: the release is A's too)
             if isWanted ~= state.isPressBound then
                 state.isPressBound = isWanted

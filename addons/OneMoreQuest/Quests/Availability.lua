@@ -2410,49 +2410,24 @@ startWarmUp = function()
         return
     end
     local run = warmRun
-    local questIds = index.listedQuestIds
-    if not questIds then
-        -- Every quest a zone's or a dungeon's list may hold, once each
-        local isListed = {}
-        questIds = {}
-        for _, questIdsByZone in ipairs({ index.startedInZone, index.forDungeon }) do
-            for _, zoneQuestIds in pairs(questIdsByZone) do
-                for _, questId in ipairs(zoneQuestIds) do
-                    if not isListed[questId] then
-                        isListed[questId] = true
-                        questIds[#questIds + 1] = questId
-                    end
-                end
-            end
-        end
-        index.listedQuestIds = questIds
-    end
-    local position = 0
-    local zoneQuestIds, zonePosition -- then what holds back each quest of the player's zone (the tab opens on it)
+    -- Warm only the player's current zone instead of every quest across all zones and dungeons;
+    -- other zones compute lazily when opened in the Available tab.
+    local zoneQuestIds, zonePosition = nil, 0
     local step
     local function work()
         local player = Availability.getPlayer()
         local started = debugprofilestop()
-        while position < #questIds do
-            position = position + 1
-            local questId = questIds[position]
-            if eligibility[questId] == nil and Availability.isEligible(questId, player) then
-                Availability.isLowLevel(questId, player) -- (where its chain leads, kept too)
-            end
-            if debugprofilestop() - started >= WARM_SLICE_MILLISECONDS then
-                C_Timer.After(0, step)
-                return
-            end
-        end
-        -- The Available tab's list of quests not to be had yet asks this of every quest of the zone, and was most of
-        -- what opening the tab cost (kept while who can pick up what stands: getBlocker)
         if not zoneQuestIds then
             local zoneId = ns.Model.getPlayer().zoneId
             zoneQuestIds, zonePosition = zoneId and Availability.getZoneQuestIds(zoneId) or {}, 0
         end
         while zonePosition < #zoneQuestIds do
             zonePosition = zonePosition + 1
-            Availability.getBlocker(zoneQuestIds[zonePosition], player)
+            local questId = zoneQuestIds[zonePosition]
+            if eligibility[questId] == nil and Availability.isEligible(questId, player) then
+                Availability.isLowLevel(questId, player) -- (where its chain leads, kept too)
+            end
+            Availability.getBlocker(questId, player)
             if debugprofilestop() - started >= WARM_SLICE_MILLISECONDS then
                 C_Timer.After(0, step)
                 return
