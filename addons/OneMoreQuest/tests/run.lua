@@ -310,6 +310,7 @@ local AREAS = {
     "SpoilersLog",
     "SpoilersMap",
     "Core",
+    "PerfFixes",
 }
 for _, area in ipairs(AREAS) do
     local chunk = assert(loadfile("tests/" .. area .. ".lua"))
