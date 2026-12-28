@@ -2864,6 +2864,45 @@ test("an area follows its spawns: a lone one's reach is a circle, close ones mel
     expectEqual(ns.MapMarks.isInsideArea({ points = { { x = 0, y = 0 } }, reach = 10 }, 9, 9), false, "outside")
 end)
 
+test("area shape jobs keep their queue order as finished jobs leave the backlog", function()
+    local ns = createAddon()
+    local savedCreateFrame, frames = CreateFrame, {}
+    CreateFrame = function(...)
+        local frame = savedCreateFrame(...)
+        frames[#frames + 1] = frame
+        return frame
+    end
+    ns.MapMarks.MAX_SHAPE_SLICES = 1
+    local points = {}
+    for index = 1, 400 do
+        points[index] = { x = 0.5 + index % 3 * 0.0075, y = 0.5 }
+    end
+    local firstKey, secondKey = 901, 902
+    expectEqual(ns.MapMarks.composeQuestShapes(firstKey, 1420, points, 0.01, 2 / 3), nil, "first job waits")
+    expectEqual(ns.MapMarks.composeQuestShapes(secondKey, 1420, points, 0.01, 2 / 3), nil, "second job waits")
+    local update = frames[1].scripts.OnUpdate
+    local first
+    for _ = 1, 100 do
+        update()
+        first = ns.MapMarks.composeQuestShapes(firstKey, 1420, points, 0.01, 2 / 3)
+        if first then
+            break
+        end
+    end
+    expectEqual(type(first), "table", "first job finishes")
+    expectEqual(ns.MapMarks.composeQuestShapes(secondKey, 1420, points, 0.01, 2 / 3), nil, "second stays queued")
+    local second
+    for _ = 1, 100 do
+        update()
+        second = ns.MapMarks.composeQuestShapes(secondKey, 1420, points, 0.01, 2 / 3)
+        if second then
+            break
+        end
+    end
+    expectEqual(type(second), "table", "second job finishes")
+    CreateFrame = savedCreateFrame
+end)
+
 test("the zone map is drawn on its own: the world map's drawing stays the world map's", function()
     local ns = createAddon()
     local zoneMap = CreateFrame("Frame")

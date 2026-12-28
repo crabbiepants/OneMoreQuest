@@ -181,6 +181,7 @@ end
 
 local shapeCache = {} -- [key] = a quest's area shapes on a map, in map widths (x across, y down), with their spawns
 local pendingShapes, shapeJobs = {}, {} -- shapes being worked out, a slice a frame
+local firstShapeJob, lastShapeJob = 1, 0
 local SHAPE_SLICE_MILLISECONDS = 4 -- time each frame may spend on them
 -- ...and slices of the work (each a few hundred spawns' glows, or sixteen rows of the grid: a fifth of a millisecond
 -- or so) at most: the same share on every machine, the clock catching what turns out slower than reckoned
@@ -192,19 +193,24 @@ local function getMilliseconds()
     return debugprofilestop and debugprofilestop() or (GetTime and GetTime() or 0) * 1000
 end
 
+local function hasShapeJobs()
+    return firstShapeJob <= lastShapeJob
+end
+
 ---Works on the shapes waiting, a few milliseconds a frame; each one done, the map and minimap are drawn again.
 local function runShapeJobs()
     local started, isAnyDone, slices = getMilliseconds(), false, 0
     while
-        shapeJobs[1]
+        hasShapeJobs()
         and getMilliseconds() - started < SHAPE_SLICE_MILLISECONDS
         and slices < MapMarks.MAX_SHAPE_SLICES
     do
         slices = slices + 1
-        local job = shapeJobs[1]
+        local job = shapeJobs[firstShapeJob]
         local isRunning, problem = coroutine.resume(job.routine)
         if not isRunning or coroutine.status(job.routine) == "dead" then
-            table.remove(shapeJobs, 1)
+            shapeJobs[firstShapeJob] = nil
+            firstShapeJob = firstShapeJob + 1
             pendingShapes[job.key] = nil
             if not isRunning then
                 shapeCache[job.key] = {} -- no area rather than trying again every frame
@@ -222,7 +228,7 @@ local function runShapeJobs()
     if isAnyDone and isKept then
         ns.MapMarksWorld.handleShapesReady()
     end
-    if isAnyDone and not shapeJobs[1] then
+    if isAnyDone and not hasShapeJobs() then
         if not isKept then
             ns.MapPins.queueRefresh()
         end
@@ -234,8 +240,11 @@ local function runShapeJobs()
             ns.MinimapPins.refresh()
         end
     end
-    if not shapeJobs[1] and shapeJobFrame then
-        shapeJobFrame:Hide()
+    if not hasShapeJobs() then
+        firstShapeJob, lastShapeJob = 1, 0
+        if shapeJobFrame then
+            shapeJobFrame:Hide()
+        end
     end
 end
 
@@ -324,12 +333,13 @@ function MapMarks.composeQuestShapes(questId, mapId, points, reach, aspect, shou
     -- Worked out a slice a frame, so a big zone's areas never hold the game up; drawn when ready
     if not pendingShapes[key] then
         pendingShapes[key] = true
-        table.insert(
-            shapeJobs,
-            { key = key, routine = coroutine.create(function()
+        lastShapeJob = lastShapeJob + 1
+        shapeJobs[lastShapeJob] = {
+            key = key,
+            routine = coroutine.create(function()
                 compose(true)
-            end) }
-        )
+            end),
+        }
         startShapeJobs()
     end
     return nil
