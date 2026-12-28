@@ -686,7 +686,8 @@ local function runDeferredLogCheck()
     if isRefreshQueued then
         return
     end
-    local changed = Timing.isRecording and Timing.measure("change check QUEST_LOG_UPDATE", hasChanged, "QUEST_LOG_UPDATE")
+    local changed = Timing.isRecording
+            and Timing.measure("change check QUEST_LOG_UPDATE", hasChanged, "QUEST_LOG_UPDATE")
         or not Timing.isRecording and hasChanged("QUEST_LOG_UPDATE")
     if changed then
         Timing.noteCause("everything redrawn", "QUEST_LOG_UPDATE")

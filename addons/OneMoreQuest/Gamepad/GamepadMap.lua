@@ -315,7 +315,8 @@ local function watchPress()
         return
     end
     state.padButtons = ns.Gamepad.makePadButtons("OneMoreQuestMapPad", { "PAD1" }, 2, handlePadDown, handlePadUp)
-    state.pressWatcher = CreateFrame("Frame", nil, WorldMapFrame)
+    -- Not parented to the map: the game's gamepad navigation walks the map's frames, and ours there would taint it
+    state.pressWatcher = CreateFrame("Frame")
     state.pressWatcher:SetScript(
         "OnUpdate",
         ns.Timing.timed("pad map press watch (each frame)", function()

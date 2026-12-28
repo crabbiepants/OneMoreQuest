@@ -2000,8 +2000,13 @@ local function boundsSignature(bounds)
     if type(bounds) ~= "table" then
         return ""
     end
-    return tostring(bounds.left) .. ":" .. tostring(bounds.right)
-        .. ":" .. tostring(bounds.top) .. ":" .. tostring(bounds.bottom)
+    return tostring(bounds.left)
+        .. ":"
+        .. tostring(bounds.right)
+        .. ":"
+        .. tostring(bounds.top)
+        .. ":"
+        .. tostring(bounds.bottom)
 end
 
 ---Works out one more zone's quests to pick up ahead of its being shown: of the zones visible in a joined-up map
