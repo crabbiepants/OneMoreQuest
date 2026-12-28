@@ -7,6 +7,14 @@ local sim = require("sim")
 local omqpad = {}
 local G = sim.G
 
+local function isOneMoreQuestSource(source)
+    if not source then
+        return false
+    end
+    source = source:lower():gsub("\\", "/")
+    return source:find("/addons/onemorequest/", 1, true) ~= nil
+end
+
 ---@return boolean isOwn OneMoreQuest's code is running (somewhere up the stack)
 local function isOneMoreQuestRunning()
     for level = 3, 40 do
@@ -14,7 +22,7 @@ local function isOneMoreQuestRunning()
         if not info then
             return false
         end
-        if info.source and info.source:find("OneMoreQuest", 1, true) then
+        if isOneMoreQuestSource(info.source) then
             return true
         end
     end

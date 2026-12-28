@@ -7,7 +7,8 @@ the map, a tracker grouped by zone, and quest areas and marks on the map and min
   game's `OneMoreQuest` folder is a junction to it). The simulator, the unit tests and the release all use it.
 - **The simulator:** AddonSim, a shared checkout of https://github.com/Vidlec/wow-client-sim at
   `~/Developer/wow-client-sim`, linked into this project with `bun link` (`node_modules/addonsim`). Its own guide
-  for agents is `node_modules/addonsim/AGENTS.md`.
+  for agents is `node_modules/addonsim/AGENTS.md`. Use it for addon testing; do not use `wow-ui-sim`. Leave that
+  simulator's repository and local clone untouched.
 
 README.md lists the folders. This file says how to work in them.
 

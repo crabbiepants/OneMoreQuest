@@ -47,10 +47,12 @@ local function viewLeftTop()
     return first, second
 end
 local left = viewLeftTop()
-drag({ pointX, pointY }, { dx = 120, dy = 0 })
+local panPointX = rect[1] + (rect[3] - rect[1]) * 0.125
+local panPointY = sim.screenHeight - (rect[2] + (rect[4] - rect[2]) * 0.85)
+drag({ panPointX, panPointY }, { dx = 120, dy = 0 })
 wait(0.6)
 expect(viewLeftTop() < left, "dragging right shows more to the west")
-drag({ pointX, pointY }, { dx = 3000, dy = 3000 })
+drag({ panPointX, panPointY }, { dx = 3000, dy = 3000 })
 wait(0.6)
 local viewLeft, viewTop = viewLeftTop()
 expect(viewLeft >= -0.001 and viewTop >= -0.001, "it cannot be dragged past the map's edge")

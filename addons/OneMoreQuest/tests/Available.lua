@@ -489,6 +489,21 @@ test("warnings name the lead-in quest, the either/or quest and a full log", func
     expectEqual(#ns.Warnings.getQuestWarnings(509), 0, "no warning once the lead-in is done")
 end)
 
+test("quest warnings reuse the character snapshot supplied by the list drawing", function()
+    local ns = createAddon()
+    local player = ns.Availability.getPlayer()
+    local getPlayer = ns.Availability.getPlayer
+    local calls = 0
+    ns.Availability.getPlayer = function(...)
+        calls = calls + 1
+        return getPlayer(...)
+    end
+    local warnings = ns.Warnings.getQuestWarnings(509, true, player)
+    ns.Availability.getPlayer = getPlayer
+    expectEqual(calls, 0, "the supplied character snapshot is reused")
+    expectEqual(#warnings, 1, "the lead-in warning remains")
+end)
+
 test("a chain lists its quests in order", function()
     local ns = createAddon()
     local questIds = ns.Chain.getQuestIds(102)

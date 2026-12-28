@@ -1,5 +1,5 @@
---@addons QuestieDB, OneMoreQuest, Auctionator, Leatrix_Plus, TnnysMobLoot, ForeverDungeonJournal
--- OneMoreQuest with the other addons players run beside it: everything loads and works together without errors,
+--@addons QuestieDB, OneMoreQuest, Auctionator, ForeverDungeonJournal
+-- OneMoreQuest with the other addons installed for this simulator project: everything loads and works together without errors,
 -- and the map and quest window open as usual. (Leatrix Maps is left out: it reshapes the game's own world map and
 -- loads its battlefield map, which the simulator does not run; see config "gameWorldMap".)
 setProfile({ level = 30, race = "Scourge", class = "MAGE" })

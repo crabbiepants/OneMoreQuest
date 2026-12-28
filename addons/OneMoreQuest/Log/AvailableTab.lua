@@ -522,8 +522,8 @@ do
     end
 
     ---Draws the sections the chosen chip keeps.
-    ---@param addQuestRow fun(quest: table, indent: number, subText: string?) Draws one quest's row at the list's y
-    ---@param options { isSearching: boolean, selectedQuestId: number? }
+    ---@param addQuestRow fun(y: number, quest: table, indent: number, subText: string?, eligibilityPlayer: table?) Draws a quest's row
+    ---@param options { isSearching: boolean, selectedQuestId: number?, eligibilityPlayer: table? }
     ---@return number y Below them
     function NextList.draw(y, sections, addHeading, addQuestRow, options)
         local chosen = State.availableFilter or "all"
@@ -533,7 +533,7 @@ do
             if isKept and name == "now" then
                 y = addHeading(y, ns.L(SECTION_TITLES.now), #section)
                 for _, quest in ipairs(section) do
-                    y = addQuestRow(y, quest, 0)
+                    y = addQuestRow(y, quest, 0, nil, options.eligibilityPlayer)
                 end
                 y = y + 8
             elseif isKept then
@@ -560,7 +560,13 @@ do
                             or quest.questId == options.selectedQuestId
                         if isShown then
                             shownCount = shownCount + 1
-                            y = addQuestRow(y, quest, 14, composeGroupSubText(quest, group) or false)
+                            y = addQuestRow(
+                                y,
+                                quest,
+                                14,
+                                composeGroupSubText(quest, group) or false,
+                                options.eligibilityPlayer
+                            )
                         end
                     end
                     if not group.isFolded and shownCount < #group.quests then
@@ -603,6 +609,7 @@ end
 --                         a dungeon's run)
 --   hiddenCount, availableCount
 --                         the low-level quests the filter hides, and the count on the tab
+--   eligibilityPlayer     the character data shared by rows when checking eligibility
 --   isDungeonRun, isSearching, searchText, isNextList, isUpcomingOpen, isRowListed
 --                         what kind of list it is, and whether any row is listed
 
@@ -716,6 +723,7 @@ local function composeView(zoneId)
         ns.Availability.isLaterHidden("quest"), ns.Availability.isLaterHidden("dungeon")
     Told.isChainHidden = ns.Spoilers.isActive() and ns.Spoilers.getChoice("chains") == "hidden"
     composeZoneSections(view)
+    view.eligibilityPlayer = ns.Availability.getPlayer()
     view.isDungeonRun = ns.Database.getDungeon(zoneId) ~= nil
     if view.isDungeonRun then
         composeRunSections(view)
@@ -841,7 +849,7 @@ end
 ---A quest's row in the list by what to do next (NextList.draw).
 ---@param subText string|false|nil What its heading leaves it to say; false: nothing; nil: what starts it, and how
 ---far the way to it is
-local function addNextQuestRow(top, quest, indent, subText)
+local function addNextQuestRow(top, quest, indent, subText, eligibilityPlayer)
     local icon = getStartIcon(quest)
     local isAvailable = not (quest.availableAtLevel or quest.blocker)
     if subText == nil then
@@ -865,7 +873,7 @@ local function addNextQuestRow(top, quest, indent, subText)
         iconColour = icon == GIVER_ICON and ns.MapMarks.getQuestIconColour(quest.questId, quest.isLowLevel) or nil,
         chainText = not Told.isChainHidden and List.composeChainText(quest) or nil,
         chainIcon = not quest.chainIndex and ns.LogStyle.UNLOCK_ICON or nil,
-        warnings = isAvailable and ns.Warnings.getQuestWarnings(quest.questId, true) or nil,
+        warnings = isAvailable and ns.Warnings.getQuestWarnings(quest.questId, true, eligibilityPlayer) or nil,
     })
 end
 
@@ -878,14 +886,14 @@ local function addNextList(y, view)
             available[#available + 1] = quest
         end
     end
-    local nextSections, counts =
-        NextList.compose(available, view.sections[UPCOMING_SECTION], ns.Availability.getPlayer())
+    local nextSections, counts = NextList.compose(available, view.sections[UPCOMING_SECTION], view.eligibilityPlayer)
     if counts.all > 0 and not view.isSearching then
         y = NextList.addChips(y, counts)
     end
     return NextList.draw(y, nextSections, addNextHeading, addNextQuestRow, {
         isSearching = view.isSearching,
         selectedQuestId = selectedQuestIds[TAB_AVAILABLE],
+        eligibilityPlayer = view.eligibilityPlayer,
     })
 end
 
@@ -911,7 +919,7 @@ local function addSectionQuestRow(y, quest, indent, view, sectionIndex)
         iconColour = icon == GIVER_ICON and ns.MapMarks.getQuestIconColour(quest.questId, quest.isLowLevel) or nil,
         chainText = not Told.isChainHidden and List.composeChainText(quest) or nil,
         chainIcon = not quest.chainIndex and ns.LogStyle.UNLOCK_ICON or nil,
-        warnings = not isInLog and ns.Warnings.getQuestWarnings(quest.questId, true) or nil,
+        warnings = not isInLog and ns.Warnings.getQuestWarnings(quest.questId, true, view.eligibilityPlayer) or nil,
         handleClick = isInLog and openInLog or nil, -- a quest in the log opens there
     })
 end
