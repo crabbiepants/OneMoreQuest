@@ -25,6 +25,8 @@ What changed in each version of OneMoreQuest. A release takes its notes from its
 
 **New**
 
+- The filter menu beside Search in My quests can untrack every quest at once, across all zones. A zone's right-click
+  menu says "Track this zone" and "Untrack this zone", so the scope is clear.
 - Shift on a quest to pick up tells more, tidily: its money beside its experience, the standing it gives (the two largest, then "and 4 more"), and in one line how many quests follow it in its chain and what they pay together. Nothing is said twice and nothing is indented; a giver's quests are set apart by an empty line. The level a quest needs is said only while you are too low for it.
 - Quests listed in a tooltip read the same everywhere, on the map, the minimap, a dungeon's entrance and a person's tooltip: a "!" or "?" in the colour of the quest's kind, the title in its difficulty's colour as in the quest log, what it pays at the right end.
 - A person's tooltip lists the quests they have for you, as their "!" does: "! [38] Not My Circus" with its experience, low-level ones in grey. Those ready to hand in to them come first, with a "?".
