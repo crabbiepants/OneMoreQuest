@@ -15,6 +15,7 @@ What changed in each version of OneMoreQuest. A release takes its notes from its
 - With Questie on beside OneMoreQuest, the quest counts Questie players send to the party are read (OneMoreQuest used to stand aside entirely; it still sends nothing itself, as Questie does that). A party member with Questie shows their counts inside dungeons too, and every objective done once their quest is ready to hand in, where the quest's tooltip had "?/8" for each.
 - A party member with Questie on a quest that has nothing to count, only something to hand in (a letter to deliver), shows as ready to turn in, not as 0% done.
 - Party members show on their quests, in the tracker, its tooltips and the quest's page, whenever the game lists their progress, even where the game's other check said they weren't on it. Their rows are found by who they are, not by their name's spelling, so a member from another realm gets their counts too. In a fight, when the game keeps a row secret, only that row's count is unknown.
+- Spoilers that keep the map's fog (every preset but Guide) now hide quest givers in a zone you have never set foot in: such a zone counted as explored, so its "!" all showed.
 
 ## 0.21.1
 
