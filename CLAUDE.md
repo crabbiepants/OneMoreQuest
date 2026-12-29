@@ -4,10 +4,13 @@ OneMoreQuest (OMQ) is a quest addon for **WoW: Forever** (client 1.60.1, interfa
 the map, a tracker grouped by zone, and quest areas and marks on the map and minimap. Built on QuestieDB.
 
 - **The addon:** `addons/OneMoreQuest/`, in Lua, exactly as it goes into the game's `Interface\AddOns` folder (the
-  game's `OneMoreQuest` folder is a junction to it). The unit tests, CI load check and release all use it.
-- **CI addon loading:** `.github/workflows/checks.yml` stages the addon as `OneMoreQuest` and runs the pinned
-  `osso/wow-ui-sim@v0.1.43` action (`image-tag: 0.1.43`). Its smoke test is `tests/wow_ui_sim_load.lua`; the
-  addon's own fake-game suite remains in `addons/OneMoreQuest/tests/`.
+  game's `OneMoreQuest` folder is a junction to it). The simulator, the unit tests and the release all use it.
+- **The simulator:** AddonSim, a shared checkout of https://github.com/Vidlec/wow-client-sim at
+  `~/Developer/wow-client-sim`, linked into this project with `bun link` (`node_modules/addonsim`). Its own guide
+  for agents is `node_modules/addonsim/AGENTS.md`. Use AddonSim for all unit, scenario, screenshot, audit and
+  integration testing. Do not add wow-sim or wow-ui-sim wiring, commands or compatibility shims. A future simulator
+  migration is separate work tracked in #1; do not start that work without an explicit request. Leave other simulator
+  repositories and local clones untouched.
 
 README.md lists the folders. This file says how to work in them.
 
