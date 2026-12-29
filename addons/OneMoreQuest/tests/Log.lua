@@ -129,7 +129,8 @@ test("the arrow on the map folds the quest panels away, and asking for a quest b
     ns.Log.showAvailable(501)
     expectEqual(ns.Log.isOpen(), true, "opening a quest brings them out")
     expectEqual(ns.settings.arePanelsHidden, true, "for this opening: the arrow's choice stays")
-    -- The live client owns the key bindings; this fake game covers the shared map and panel state.
+    -- (the map's and the quest log's keys are played in the simulator, on a map that opens and closes:
+    -- sim/scenarios/map-and-log-keys.lua)
 end)
 
 test("scroll areas use the game's slim scroll bar when the client has it", function()

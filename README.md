@@ -30,13 +30,15 @@ addons/OneMoreQuest/       the addon (Lua 5.1), as it goes into the game's Inter
   Locales/                 Czech, Korean
   Media/                   pictures and fonts
   tests/                   unit tests in a fake game (not shipped)
+sim/                       the simulator's scenarios, plugins and helpers (AddonSim); sim/scenarios/media/ the
+                           product page's screenshots
 site/                      the product page: its features and links (site.json), its style, its screenshots (media/)
 tools/
   release/                 the release: zip, notes, CurseForge upload (TypeScript, run by Bun; no dependencies)
-  site/                    the product page's build (bun run site)
+  site/                    the product page's build (bun run site) and its screenshots (bun run media)
   data/                    generators of the addon's data tables
   design/                  design boards and the design system's sources (not shipped)
-  examples/                an addon using the public API, to copy from (docs/API.md)
+  examples/                an addon using the public API, to copy from (docs/API.md; loaded by a scenario)
 docs/                      API.md, the public API for other addons' authors; API-agents.md, the same as a contract for
                            AI agents (llms.txt points to both); history kept for the record
 .github/workflows/         checks on every pull request; the release on every merge to main
@@ -44,24 +46,29 @@ docs/                      API.md, the public API for other addons' authors; API
 
 ## Developing
 
-The addon's unit tests run in LuaJIT against their own fake game. GitHub Actions also stages the addon as
-`OneMoreQuest` and runs the pinned `osso/wow-ui-sim@v0.1.43` action with a small load smoke test.
+The addon is tested in AddonSim, a simulator of the client in a shared repository checkout at
+`~/Developer/wow-client-sim`. This repo's `addonsim.config.ts` describes its addons and scenarios.
 [CLAUDE.md](CLAUDE.md) has the commands; in short:
 
 ```
-bun install
+# Once per machine, if the shared checkout is missing:
+git clone https://github.com/Vidlec/wow-client-sim.git ~/Developer/wow-client-sim
+cd ~/Developer/wow-client-sim && bun install && bun link && bun run tools:lua
+# Once per project checkout:
+cd /path/to/OneMoreQuest && bun link addonsim && bun install
 bun run lint            # StyLua and luacheck (Lua; every Forever global known), Biome (the tools' TypeScript)
 bun run typecheck       # the tools' TypeScript
-bun run test            # the unit tests
+bun run test            # the unit tests, then every simulator scenario
 bun run zip             # the release zip into dist/
 bun run release:version # the next version (patch, minor, major or 1.2.3) into package.json and the TOC
 bun run release:dry-run # the zip, then what the CurseForge upload would send (nothing is sent)
 bun run site            # the product page into dist/site
 bun run site:preview    # the product page served as GitHub Pages does, and CurseForge's description
+bun run media           # the product page's screenshots into site/media (the simulator, headless)
 ```
 
-Add a Lua file to the addon by adding it to `OneMoreQuest.toc`: the unit tests and release use the TOC's list, and
-the release build fails on a Lua file the TOC does not load. CLAUDE.md has the conventions.
+Add a Lua file to the addon by adding it to `OneMoreQuest.toc`: the unit tests, the simulator and the release all
+load the TOC's list, and the release build fails on a Lua file the TOC does not load. CLAUDE.md has the conventions.
 
 ## Releasing
 
@@ -116,14 +123,16 @@ builds it into `dist/site`; `bun run site:preview` builds it and serves it as Gi
 is Cinzel (`site/fonts`) and Marcellus (the addon's `Media/Fonts`), free stand-ins for the game's Friz Quadrata.
 Its design system is `DESIGN.md` (with `PRODUCT.md`, the product it presents).
 
-Screenshots are committed in `site/media` as WebP files with transparency. Look at a changed picture before
-committing it with the addon change it shows. A new feature is an entry in `site/site.json`, and its picture is
-referenced from that entry. The pictures are drawn at twice the screen's size (`pictureScale`) and shown at their own,
-so they stay sharp.
+Screenshots are made in the simulator and committed: `bun run media [feature ...]` plays each feature's scenario
+(`sim/scenarios/media/<id>.lua`, which saves the windows it shows with `saveScene(id, { only = {...} })`) and draws
+it headless into `site/media/<id>.webp` (WebP, with its alpha: a tenth of a PNG), those windows alone on a transparent background. Look at them, then commit
+them with the change they show. A new feature is an entry in `site.json` and a scenario of the same name. The
+pictures are drawn at twice the screen's size (`pictureScale`) and shown at their own, so they stay sharp.
 
 A release worth showing gets highlights: `site/releases/<version>.json` (a summary, and each new thing with its
-picture). The changelog page opens that version with them, and the GitHub release's notes and CurseForge's file
-changelog start with them (their pictures the product page's, published before the release).
+picture, a scenario in `sim/scenarios/media` like the features'). The changelog page opens that version with them,
+and the GitHub release's notes and CurseForge's file changelog start with them (their pictures the product page's,
+published before the release).
 
 CurseForge's project description is set by hand, once: paste `dist/site/curseforge-description.html` (its HTML
 source) into the description's source view. Its pictures are the site's own, so each release's new screenshots show

@@ -6,7 +6,18 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!addons", "!dist", "!node_modules", "!tools/design", "!**/*.lua", "!DESIGN.md", "!.impeccable"]
+    "includes": [
+      "**",
+      "!addons",
+      "!dist",
+      "!node_modules",
+      "!tools/design",
+      "!**/*.lua",
+      "!sim/plugins/questie",
+      "!sim/scenarios/golden",
+      "!DESIGN.md",
+      "!.impeccable"
+    ]
   },
   "formatter": {
     "enabled": true,

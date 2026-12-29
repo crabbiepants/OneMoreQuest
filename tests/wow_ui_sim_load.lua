@@ -1,5 +1,0 @@
-test("OneMoreQuest loads from its TOC", function()
-    assertTrue(C_AddOns.IsAddOnLoaded("OneMoreQuest"))
-    assertNotNil(OneMoreQuestAPI)
-    assertNotNil(OneMoreQuestAPI.GetInterface(1, "wow-ui-sim"))
-end)

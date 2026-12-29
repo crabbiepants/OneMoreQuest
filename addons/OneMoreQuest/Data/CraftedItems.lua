@@ -1,7 +1,7 @@
 local _, ns = ...
 
 -- Items a profession makes: [item] = { profession's skill line, skill its recipe needs (0: not known) }. Generated from the
--- game's own data (build 1.60.1.70009), kept with the addon.
+-- game's own data (build 1.60.1.70009) by tools/data/make-crafted-items.ts; do not edit by hand.
 -- 40 Poisons, 129 First Aid, 164 Blacksmithing, 165 Leatherworking, 171 Alchemy, 182 Herbalism, 185 Cooking, 186 Mining, 197 Tailoring, 202 Engineering, 333 Enchanting, 356 Fishing, 393 Skinning, 3012 Comprehension
 ns.CraftedItems = {
     [118] = { 129, 0 },

@@ -2,7 +2,7 @@
 --   gives OneMoreQuest prices: a small price list of its own, as an integration of the kind "prices", listed in
 --   OneMoreQuest's settings (Integrations) with a switch;
 --   reads and hears OneMoreQuest: when a quest is put in focus, it says in chat which, and how far along it is.
--- Not shipped: the example keeps the documented integration contract concrete.
+-- Not shipped: OneMoreQuest's simulator loads it (sim/scenarios/public-api.lua) so the documented way keeps working.
 local addonName = ...
 
 -- The price list, in copper: what an auction addon would know from its scans

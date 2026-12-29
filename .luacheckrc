@@ -1,4 +1,4 @@
--- luacheck (the Lua linter) for our addons and tools: bun run lint:lua. Formatting is StyLua's
+-- luacheck (the Lua linter) for our addons and their simulator scenarios: bun run lint:lua. Formatting is StyLua's
 -- (stylua.toml); this looks for mistakes: globals made or read by accident (an addon's most common bug: a missing
 -- "local" leaks into every other addon), unused variables and values, redefinitions, unreachable code.
 std = "lua51"
@@ -10,10 +10,10 @@ ignore = {
     "542", -- an empty if branch: written for its comment, saying what is left alone
     "581", -- "not (x == y)": sometimes written so on purpose
 }
-exclude_files = { "node_modules/**" }
+exclude_files = { "node_modules/**", "sim/plugins/questie/**" } -- (Questie's own code, copied unchanged)
 
--- Every global the game offers on Forever (the client's API, the game's own Lua and frames, QuestieDB's), kept
--- alongside the addon so a name the client lacks is caught as well as a misspelled one.
+-- Every global the game offers on Forever (the client's API, the game's own Lua and frames, QuestieDB's): made by the
+-- simulator (bun run luacheck:globals), so a name the client lacks is caught as well as a misspelled one
 local function readList(path)
     local chunk = loadfile(path)
     return chunk and chunk() or {}
@@ -93,3 +93,17 @@ files["addons/OneMoreQuest/Integrations/MapUtils.lua"] = { globals = { "_G" } }
 -- The unit tests run outside the game on a fake one (tests/FakeGame.lua), which sets the game's globals up itself;
 -- a helper's several answers are read one at a time
 files["addons/OneMoreQuest/tests/**"] = { ignore = { "11.", "12.", "311" }, max_cyclomatic_complexity = false }
+
+-- Scenarios and the simulator's plugins run with its steps as globals (moveTo, wait, expect...): the list made from
+-- AddonSim's declarations (bun run luacheck:globals), committed so the check runs where AddonSim is not installed (CI)
+local steps = readList(".luacheck/addonsim-steps.lua")
+files["sim/**"] = { std = "luajit", read_globals = steps, globals = { "G", "_ENV" } }
+-- The audit's trace settings, globals its hook reads
+files["sim/scenarios/audits/api-budget.lua"] = { globals = { "traceMethod", "traceLeft", "traceEvery" } }
+-- The recorder addon's saved variable, as a recording is saved; and a scenario standing in the game's hook
+files["sim/scenarios/fixtures/sample-recording.lua"] = { globals = { "AddonSimRecording" } }
+files["sim/scenarios/map-zoom.lua"] = { globals = { "hooksecurefunc" } }
+-- The Questie plugin plays Questie's own library loader
+files["sim/plugins/questie/LibStub.lua"] = { globals = { "_G" } }
+-- The audits are measuring tools kept for when a question comes back: their spare helpers and counts are not checked
+files["sim/scenarios/audits/**"] = { ignore = { "211", "213", "231", "241" } }
