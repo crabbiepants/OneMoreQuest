@@ -8,6 +8,10 @@ What changed in each version of OneMoreQuest. A release takes its notes from its
 
 - In a party, a quest's tooltip in the tracker and on a creature lists everyone the same way, person by person as the game does: your name and your counts first, then each member's, the objective on the left and the count on the right, greyed with a tick once done. Your lines no longer carry drop chances there, and nothing is pushed in from the left; on your own, the tooltips are as before.
 
+**Fixed**
+
+- A quest whose only line repeats what it asks (The Gordunni Scroll: "Bring the Gordunni Scroll to Rok Orhan in Camp Mojache.") no longer puts a "?" on a party member's face: there is nothing to count, so a member who has it shows as ready to turn in, and the line no longer stands in their tooltip with a "?" for a count.
+
 ## 0.21.1
 
 **New**
