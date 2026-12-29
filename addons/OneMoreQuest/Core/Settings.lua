@@ -532,6 +532,22 @@ SettingsPage.SECTIONS = {
                             },
                         },
                     },
+                    {
+                        choiceKey = "logOrder",
+                        label = "Order in the quest log",
+                        choices = {
+                            {
+                                value = "zone",
+                                label = "By zone",
+                                note = "The current zone and ready quests first, then zones by name. Quests within a zone are by level.",
+                            },
+                            {
+                                value = "distance",
+                                label = "Nearest",
+                                note = "The nearest known quest step comes first, in zones and within them; the order changes as you move.",
+                            },
+                        },
+                    },
                 },
             },
         },

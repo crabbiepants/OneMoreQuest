@@ -333,6 +333,62 @@ local function collectShownEntries(model)
     return pass
 end
 
+local function composeOrderKey(model)
+    local parts = {}
+    for _, group in ipairs(model.groups) do
+        if #group.shownEntries > 0 then
+            parts[#parts + 1] = "#" .. tostring(group.zoneId)
+            for _, entry in ipairs(group.shownEntries) do
+                parts[#parts + 1] = entry.questId
+            end
+        end
+    end
+    return table.concat(parts, ",")
+end
+
+local DISTANCE_REFRESH_YARDS = 8
+local lastDistanceCheck
+
+---Redraws an open distance-ordered log only when movement changed which zones or quests come first.
+function QuestsTab.tick()
+    if
+        ns.settings.logOrder ~= "distance"
+        or not State.frame
+        or not State.frame:IsVisible()
+        or State.view ~= "quests"
+        or State.selectedTab ~= TAB_QUESTS
+    then
+        lastDistanceCheck = nil
+        return
+    end
+    local position = ns.Geometry.getPlayerPosition()
+    if
+        lastDistanceCheck
+        and position
+        and lastDistanceCheck.uiMapId == position.uiMapId
+        and ns.Geometry.getDistance(lastDistanceCheck.north, lastDistanceCheck.west, position.north, position.west)
+            < DISTANCE_REFRESH_YARDS
+    then
+        return
+    end
+    lastDistanceCheck = position
+            and {
+                uiMapId = position.uiMapId,
+                north = position.north,
+                west = position.west,
+            }
+        or nil
+    local model = ns.Model.compose(nil, {
+        questIds = ns.QuestState.getLogQuestIds(),
+        collapsedZones = {},
+        isExpandedByDefault = true,
+    })
+    collectShownEntries(model)
+    if composeOrderKey(model) ~= State.drawnLogOrderKey then
+        Log.refresh()
+    end
+end
+
 ---A quest chosen outside the list (its map pin, the tracker) that a search or filter left there hides: the
 ---search and filter give way, rather than the quest being let go of with no row to show for it.
 ---@return boolean isGivenWay The search and the filter were cleared, and the list must be drawn again
@@ -584,6 +640,14 @@ local function drawLogTab()
     -- No quest is selected until the player picks one; the list never chooses for them
 
     local y = addListTop(pass.counts)
+    State.drawnLogOrderKey = composeOrderKey(model)
+    lastDistanceCheck = State.drawnPosition
+            and {
+                uiMapId = State.drawnPosition.uiMapId,
+                north = State.drawnPosition.north,
+                west = State.drawnPosition.west,
+            }
+        or nil
     State.drawnMapZoneId = List.getShownMapZoneId()
     y = addLogGroups(y, model, pass.isTracked)
     addEmptyListNote(y, model, pass.firstEntry)

@@ -95,7 +95,7 @@ test("every module registers the moments it takes part in, in the TOC's order", 
             "TrackedCollectables(CONTENT_TRACKING_UPDATE,SUPER_TRACKING_CHANGED,TRACKABLE_INFO_UPDATE,"
                 .. "TRACKING_TARGET_INFO_UPDATE,TRANSMOG_COLLECTION_SOURCE_ADDED)",
             "Tracker(PLAYER_ENTERING_WORLD,afterCombat,create,refresh,tick)",
-            "Log(UPDATE_BINDINGS,afterCombat,create,refresh)",
+            "Log(UPDATE_BINDINGS,afterCombat,create,refresh,tick)",
             "PicturePreload(create)",
             "MapDock(create,prune,tick)",
             "Gamepad(INPUT_DEVICE_INTERFACE_TRANSITION,PLAYER_REGEN_DISABLED,afterCombat,create)",

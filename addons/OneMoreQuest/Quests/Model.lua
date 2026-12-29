@@ -497,6 +497,32 @@ local function isGroupBefore(first, second)
     return first.zoneName < second.zoneName
 end
 
+---The quest log's nearest groups use the same distance order as the tracker: unknown distances follow known ones.
+local function isGroupBeforeByDistance(first, second)
+    local firstDistance, secondDistance = first.distance or math.huge, second.distance or math.huge
+    if firstDistance ~= secondDistance then
+        return firstDistance < secondDistance
+    end
+    return isGroupBefore(first, second)
+end
+
+---@return function isEntryBefore The entries' order
+local function sortGroups(groups, options)
+    local isLogByDistance = options.questIds and ns.settings.logOrder == "distance"
+    local isEntryBefore = isLogByDistance and TRACKER_ORDERS.distance
+        or options.questIds and isBeforeByLevel
+        or TRACKER_ORDERS[ns.settings.trackerOrder]
+        or isBeforeByNumber
+    for _, group in ipairs(groups) do
+        table.sort(group.entries, isEntryBefore)
+        if isLogByDistance then
+            group.distance = group.entries[1] and group.entries[1].distance or nil
+        end
+    end
+    table.sort(groups, isLogByDistance and isGroupBeforeByDistance or isGroupBefore)
+    return isEntryBefore
+end
+
 ---@return boolean isCollapsed The group folded: as the player chose, else unless it is the player's zone, has a
 ---quest to hand in or the active one, or every group is open by default
 local function isGroupCollapsed(group, collapsedZones, activeQuestId, isExpandedByDefault)
@@ -569,14 +595,7 @@ function Model.compose(activeQuestId, options)
         isPresent[questId] = true
     end
 
-    -- The quest log's list by level; the tracker's by number, or in the order the player chose
-    local isEntryBefore = options.questIds and isBeforeByLevel
-        or TRACKER_ORDERS[ns.settings.trackerOrder]
-        or isBeforeByNumber
-    for _, group in ipairs(groups) do
-        table.sort(group.entries, isEntryBefore)
-    end
-    table.sort(groups, isGroupBefore)
+    local isEntryBefore = sortGroups(groups, options)
     if not options.questIds and ns.settings.shouldGroupTrackerByZone == false then
         groups = joinGroups(groups, isEntryBefore)
     end

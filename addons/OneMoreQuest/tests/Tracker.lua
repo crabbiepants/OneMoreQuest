@@ -97,6 +97,30 @@ test("distance and direction point at the nearest spawn", function()
     expectEqual(entry.direction, "north", "direction")
 end)
 
+test("the quest log can use the tracker's distance order for zones and quests", function()
+    local ns, state = createAddon()
+    state.playerMapId = 1421
+    setQuest(state, 101, true) -- Orgrimmar: ready, but across continents and without a distance
+    setQuest(state, 201, false, { killObjective(0, 12) }) -- Tirisfal: a known distance
+    local options = { questIds = { 101, 201 } }
+    local usual = ns.Model.compose(nil, options)
+    expectEqual(usual.groups[1].zoneId, ORGRIMMAR, "zone order normally keeps a ready quest first")
+
+    ns.settings.logOrder = "distance"
+    local nearest = ns.Model.compose(nil, options)
+    expectEqual(nearest.groups[1].zoneId, TIRISFAL, "the nearest zone comes first")
+    expectEqual(nearest.groups[#nearest.groups].zoneId, ORGRIMMAR, "an unknown distance comes last")
+
+    setQuest(state, 301, false, { killObjective(12, 12), itemObjective(0, 4) })
+    setQuest(state, 401, false, { killObjective(0, 5) }) -- the same zone as 301, with no distance
+    options.questIds = { 301, 401 }
+    ns.settings.logOrder = "zone"
+    expectEqual(ns.Model.compose(nil, options).groups[1].entries[1].questId, 401, "entries are normally by level")
+    ns.settings.logOrder = "distance"
+    expectEqual(ns.Model.compose(nil, options).groups[1].entries[1].questId, 301, "the nearest entry comes first")
+    expectEqual(ns.settings.trackerOrder, "number", "the tracker's own order is unchanged")
+end)
+
 test("no distance inside an instance or across continents", function()
     local ns, state = createAddon()
     setQuest(state, 201, false, { killObjective(0, 12) })

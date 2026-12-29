@@ -127,6 +127,7 @@ local DEFAULT_SETTINGS = {
     windowBorder = "map", -- the frame round the quest panels: "map" (like the map's), "game", "gold" or "flat"
     questDetails = "beside", -- the open quest's page "beside" the list, or on a page of its "own" in the list's place (the window one pane wide)
     logGrouping = "step", -- quests in the log and the tracker grouped by where their next step is ("step"), or where picked up ("pickup")
+    logOrder = "zone", -- the quest log by zone ("zone"), or nearest quest step first ("distance")
     shouldShowPvp = false,
     shouldShowEvents = true, -- a holiday's or a world event's quests, while it runs (Events)
     shouldShowRaid = true, -- quests for a raid

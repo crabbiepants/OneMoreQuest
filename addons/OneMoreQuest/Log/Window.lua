@@ -2332,6 +2332,7 @@ ns.registerModule({
     refresh = function(...) -- (looked up at each refresh: the diagram wraps Log.refresh after this file loads)
         return Log.refresh(...)
     end,
+    tick = QuestsTab.tick,
     afterCombat = function()
         Log.applyBinding() -- key bindings cannot change in combat
         Log.openMapAfterCombat() -- a window opened alone in the fight joins the map now
