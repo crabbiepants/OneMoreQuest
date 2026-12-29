@@ -1,7 +1,6 @@
 # The checks every change goes through: the Lua's format (StyLua) and lint (luacheck), the tools' TypeScript and JSON
-# (Biome), the unit tests (their own fake game, LuaJIT), and the release build (the TOC's files all there, none
-# forgotten, a changelog for the version).
-# The simulator's scenarios (bun addonsim test) need the game's client files and run on a developer's machine only.
+# (Biome), the unit tests (their own fake game, LuaJIT), a wow-ui-sim load smoke test and the release build (the TOC's
+# files all there, none forgotten, a changelog for the version).
 name: Checks
 
 on:
@@ -15,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  STYLUA_VERSION: v2.6.0 # the versions AddonSim pins (node_modules/addonsim/tools/lua-tools.ts)
+  STYLUA_VERSION: v2.6.0
   LUACHECK_VERSION: 1.2.0-1
 
 jobs:
@@ -28,13 +27,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      # (AddonSim, a link to a checkout beside this one, is for the simulator only: left out here)
       - name: Install Biome
-        run: |
-          cp package.json package.json.orig
-          jq 'del(.dependencies.addonsim)' package.json.orig > package.json
-          bun install
-          mv package.json.orig package.json
+        run: bun install
 
       - name: Install LuaJIT, luacheck and StyLua
         run: |
@@ -50,10 +44,10 @@ jobs:
         run: bun x biome ci .
 
       - name: Format (StyLua)
-        run: stylua --check addons sim tools
+        run: stylua --check addons tools
 
       - name: Lint (luacheck)
-        run: luacheck --no-color --codes addons sim tools
+        run: luacheck --no-color --codes addons tools
 
       - name: Unit tests
         working-directory: addons/OneMoreQuest
@@ -85,3 +79,26 @@ jobs:
           name: OneMoreQuest-build
           path: dist/
           retention-days: 7
+
+  wow-ui-sim:
+    name: Load in wow-ui-sim
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Stage OneMoreQuest for run-tests
+        shell: bash
+        run: |
+          cp -a source/addons/OneMoreQuest/. .
+          cp source/tests/wow_ui_sim_load.lua "$RUNNER_TEMP/wow_ui_sim_load.lua"
+          rm -rf source tests
+          mkdir tests
+          cp "$RUNNER_TEMP/wow_ui_sim_load.lua" tests/
+
+      - uses: osso/wow-ui-sim@v0.1.43
+        with:
+          addon: OneMoreQuest
+          image-tag: 0.1.43

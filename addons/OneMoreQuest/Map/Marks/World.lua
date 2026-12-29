@@ -10,8 +10,8 @@ local CreateFrame = ns.CreateFrame -- (Core: frames made inside an open gamepad 
 --   * What the game does by itself on EVERY FRAME of a drag or a zoom: it lays out again everything that hangs from
 --     the map by its anchors, shown or hidden (OpenMap's own notes, measured in the game; some five to ten
 --     microseconds a region). Thousands of regions kept on the map, most of them hidden, are tens of milliseconds a
---     frame whatever Lua does. This is the cost that counts, and the simulator does not show it: its audits count
---     what hangs from the map instead (sim/lib/mapcost.lua's countHanging).
+--     frame whatever Lua does. This is the cost that counts; instrumentation can count only what hangs from the map,
+--     not the game's layout work.
 --
 -- So the drawing is kept, and kept light:
 --   * A "space" is a map whose own coordinates things are kept in: a zone's map, or (zoomed far out) the map shown

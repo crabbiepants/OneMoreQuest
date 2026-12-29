@@ -112,9 +112,9 @@ large and lifted, as they stand over the world in the game. Words are few and se
 letters; gold marks only what matters (the name, the headings, the one way to act); the page ends on a sheet of
 parchment written in ink.
 
-The pictures are the product. They are drawn from the game (AddonSim, `bun run media`) as the windows alone on a
-transparent ground, and the page gives them the most room it has: a stage wider than the reading column, and on a
-phone a size their text can be read at, panned sideways. Everything else steps back for them.
+The pictures are the product. They are drawn from the game as the windows alone on a transparent ground, and the
+page gives them the most room it has: a stage wider than the reading column, and on a phone a size their text can
+be read at, panned sideways. Everything else steps back for them.
 
 It is a fantasy game's page without a game company's assets: no Blizzard logos, fonts or art, only the addon's
 screenshots, its logo and free type chosen to stand close to the game's own Friz Quadrata.

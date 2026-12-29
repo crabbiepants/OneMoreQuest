@@ -37,7 +37,7 @@ Neither the game's own log nor Questie sorts quests this way.
 - Built on QuestieDB (required): its quest, creature and item data. Optional companions: Auctionator (prices), Tnny's
   Mob Loot (drop rates), TomTom (waypoints), MapUtils, OpenMap, translation addons.
 - Distributed on CurseForge (https://www.curseforge.com/wow/addons/onemorequest) and as GitHub releases.
-- Developed and tested in AddonSim, a simulator of the client; the product page's screenshots come from it.
+- Tested with an addon-authored LuaJIT unit suite and a pinned wow-ui-sim load smoke test in GitHub Actions.
 
 ## Capabilities and Constraints
 
@@ -63,8 +63,7 @@ Neither the game's own log nor Questie sorts quests this way.
 
 ## Evidence on Hand
 
-- Screenshots of every feature, drawn in AddonSim: `site/media/*.webp` (made by `bun run media` from
-  `sim/scenarios/media/`).
+- Screenshots of every feature in `site/media/*.webp`.
 - The README (`addons/OneMoreQuest/README.md`) and every version's notes (`addons/OneMoreQuest/CHANGELOG.md`); release
   highlights in `site/releases/<version>.json`.
 - The logo: `addons/OneMoreQuest/Media/Logo64.png` (a scroll painted by MELLE, CC0).

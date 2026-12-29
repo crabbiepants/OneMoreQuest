@@ -1,6 +1,6 @@
 -- Every global a WoW: Forever addon can read (client 1.60.1.71037): the client's API, the game's own Lua and its
--- named frames, and QuestieDB's and ForeverDungeonJournal's. Made by the simulator with the whole interface
--- loaded, OneMoreQuest left out; made again after a client update: bun run luacheck:globals
+-- named frames, and QuestieDB's and ForeverDungeonJournal's. Update this list with the client globals when the
+-- supported interface changes.
 return {
     "AADC_ADDING_FRIENDS_DISABLED",
     "ABANDON_PET",

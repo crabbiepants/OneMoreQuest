@@ -4,11 +4,10 @@ OneMoreQuest (OMQ) is a quest addon for **WoW: Forever** (client 1.60.1, interfa
 the map, a tracker grouped by zone, and quest areas and marks on the map and minimap. Built on QuestieDB.
 
 - **The addon:** `addons/OneMoreQuest/`, in Lua, exactly as it goes into the game's `Interface\AddOns` folder (the
-  game's `OneMoreQuest` folder is a junction to it). The simulator, the unit tests and the release all use it.
-- **The simulator:** AddonSim, a shared checkout of https://github.com/Vidlec/wow-client-sim at
-  `~/Developer/wow-client-sim`, linked into this project with `bun link` (`node_modules/addonsim`). Its own guide
-  for agents is `node_modules/addonsim/AGENTS.md`. Use it for addon testing; do not use `wow-ui-sim`. Leave that
-  simulator's repository and local clone untouched.
+  game's `OneMoreQuest` folder is a junction to it). The unit tests, CI load check and release all use it.
+- **CI addon loading:** `.github/workflows/checks.yml` stages the addon as `OneMoreQuest` and runs the pinned
+  `osso/wow-ui-sim@v0.1.43` action (`image-tag: 0.1.43`). Its smoke test is `tests/wow_ui_sim_load.lua`; the
+  addon's own fake-game suite remains in `addons/OneMoreQuest/tests/`.
 
 README.md lists the folders. This file says how to work in them.
 
@@ -29,7 +28,7 @@ README.md lists the folders. This file says how to work in them.
   party-message bug: nothing is sent until a peer is heard, and only what that version is known to read).
 - **The public API is a promise.** `Core/PublicAPI.lua` and a kind's `outside` rules are what other addons build on:
   version 1 only grows. A change to them changes `docs/API.md` (for people) and `docs/API-agents.md` (the contract,
-  for AI agents) in the same change, and the example addon keeps working (`sim/scenarios/public-api.lua`).
+  for AI agents) in the same change, and the example addon keeps working.
 - **Every player-facing string** goes through `ns.L("...")` (counts: `ns.Lp(n, "%d quest", "%d quests")`) and gets
   its Czech translation in `Locales/` (`Czech*.lua`; a count has three forms). `tests/Language.lua` fails on a
   phrase whose values differ between the languages, and draws every window in Czech.
@@ -48,9 +47,7 @@ README.md lists the folders. This file says how to work in them.
 The addon is Lua 5.1, as the game runs it (LuaJIT in the simulator: write nothing LuaJIT-only).
 
 - **Format and lint.** StyLua formats it (`stylua.toml`: 120 columns, 4 spaces, double quotes). luacheck lints it and
-  knows every Forever global (`.luacheck/forever-globals.lua`) and AddonSim's scenario steps
-  (`.luacheck/addonsim-steps.lua`, committed for CI, which has no AddonSim). Regenerate both with
-  `bun run luacheck:globals` after a client or AddonSim update. A misspelled or missing API name is caught. Lua uses
+  knows every Forever global (`.luacheck/forever-globals.lua`). A misspelled or missing API name is caught. Lua uses
   `function` as every file does.
 - **A file** starts `local addonName, ns = ...` (or `local _, ns = ...`), makes its module a local table, puts it on
   `ns` (`ns.Prices = Prices`), and ends by registering what it does at each moment: `ns.registerModule({ name = ...,
@@ -79,9 +76,8 @@ The addon is Lua 5.1, as the game runs it (LuaJIT in the simulator: write nothin
   - A frame the game forbids (a nameplate in a fight) errors on any question: check `IsForbidden()` first.
   - OpenMap's combat view hides Blizzard's map canvas (alpha 0), and everything drawn on it, for the fight.
 
-  When a bug the user sees does not reproduce in the simulator, suspect these first, and ask the user for a short
+  When a bug the user sees does not reproduce in tests, suspect these first, and ask the user for a short
   `/run` line from the game (under 255 characters: the chat box cuts longer lines).
-- `sim/plugins/questie/` is Questie's own code, copied unchanged: neither formatted nor linted.
 
 ### Style: readable by a stranger
 
@@ -132,8 +128,7 @@ choice, this code base's way below wins, because consistency within the project 
 
 Put it in its area's folder (Core, Data, Quests, Loot, Chronicle, Party, UI, Tracker, Log, Map, Map/Marks, Gamepad,
 Integrations) and add its line to `OneMoreQuest.toc` in load order. The TOC is the only list: the unit tests
-(`tests/run.lua` reads it), the simulator and the release all follow it, and the release build fails on a Lua file no
-TOC line loads.
+(`tests/run.lua` reads it) and the release follow it, and the release build fails on a Lua file no TOC line loads.
 
 ## The UI kit and the design system
 
@@ -190,56 +185,24 @@ The addon runs inside the game's frame. A stutter is a bug. The rules:
 - **Don't redraw or re-sort what did not change.** A hover must change only the hovered quest's pieces: the
   others' areas and marks must not blink. Spawn marks are sorted again only in the zones whose own quests changed,
   once.
-- **Measure, don't guess.** The audits in `sim/scenarios/audits/` count and time each thing the addon does. Run
-  the one for the area you touch before and after a change, and say the numbers:
-  - `api-budget.lua`: widget calls and creations per action, counted, so the numbers hold on any machine;
-  - `openmap-cost.lua`: with OpenMap, the cost per thing done with the map, and who asked for each redraw;
-  - `map-world-cost.lua`: many quests tracked; time, calls, the worst frame. Options go in `sim/lib/mapcost.options`
-    (`WORLD_RENDERER=classic`, `MAPCOST_TOP=30`, `WORLD_IDLE=25`);
-  - `hover-blink.lua`: what changes for the other quests on a hover;
-  - `focus-flash.lua`, `minimap-move-cost.lua`, `zoom-cost.lua`, `window-steady.lua`, `profile-*.lua`.
-
-  Pictures to compare: `map-world-look.lua` / `map-plain-look.lua`, then `bun addonsim shot`.
+- **Measure, don't guess.** Use the addon's timing and profiling hooks around a touched hot path; compare widget
+  calls, elapsed time and the worst frame before and after. Keep measurements reproducible and do not add timing
+  instrumentation without a clear owner and removal plan.
 
 ## Build, test, look
 
 ```
 bun run test:unit        # the unit tests (their own fake game, no simulator): about 2 s
-bun run test             # the unit tests, then every simulator scenario (about 25 s): before you finish
+bun run test             # the unit tests: before you finish
 bun run lint             # StyLua + luacheck (Lua) and Biome (the tools' TypeScript, JSON): before you finish
 bun run typecheck        # the tools' TypeScript
 bun run format           # Biome and StyLua write their fixes
 bun run zip              # the release zip and SHA256SUMS.txt into dist/
 ```
 
-The simulator:
-
-```
-bun addonsim run <scenario>        # one scenario of sim/scenarios in a warm game: PASSED/FAILED, failures as file:line
-bun addonsim ui [text]             # the shown frames: label, ref (#id or name), x,y WxH, "text"
-bun addonsim shot [--frame <ref>]  # a PNG of the screen (prints its path): look at what you changed
-bun addonsim eval '<lua>'          # Lua in the game: the steps (accept(844), click("Accept"), wait(1)), G = game globals
-bun addonsim state                 # character, position, quest log, chat
-bun addonsim test                  # the whole suite
-bun addonsim check                 # leaked globals, replaced game functions, blocked protected actions
-bun addonsim docs [step]           # every scenario step
-```
-
-- The first command starts a daemon that keeps a game booted. Commands then take about 0.1 s, and `run` about 1 s
-  plus the scenario. After `run`, the game stays where the scenario ended, so look at it. After an edit, the daemon
-  boots a fresh game by itself.
-- The game's clock moves only in steps (`wait(1)`). Globals work by bare name and as `G.X`.
-- In Git Bash write `bun addonsim slash omq`, not `/omq` (Bash turns `/omq` into a path).
-- **Known flake:** `hover-areas.lua` sometimes fails in the full suite and passes alone. Rerun it alone before
-  calling it broken.
-- For a small visual tweak, the unit tests plus one `run` are enough; for logic, add or extend a scenario.
-- **A new scenario** is a file in `sim/scenarios`. Its first lines may set `--@login race=Orc,class=WARRIOR,level=12`,
-  `--@addons ...` or `--@locale deDE`. Golden snapshots are in `sim/scenarios/golden/` (`bun addonsim test --update`
-  rewrites them). Compare floats with a tolerance.
-- **To drive the game with tools,** use a `.mcp.json` here, not committed:
-  `{ "mcpServers": { "addonsim": { "command": "bun", "args": ["addonsim", "mcp"] } } }`.
-  Tools: `run`, `test`, `eval`, `ui`, `screenshot`, `click`, `key`, `event`, `slash`, `reload`, `state`, `docs`,
-  `data`.
+The wow-ui-sim smoke test runs in GitHub Actions. It intentionally contains only `tests/wow_ui_sim_load.lua`: the
+addon's `addons/OneMoreQuest/tests/` directory is a separate LuaJIT fake-game harness and must not be copied into
+`run-tests`. For a behavior change, add a focused test to the existing fake-game suite.
 
 Before finishing: `bun run lint`, `bun run typecheck`, `bun run test`. Say what you ran and what it printed; a check you
 skipped is said too.
@@ -247,13 +210,8 @@ skipped is said too.
 ## Data and tools
 
 - **The data generators:**
-  - `bun tools/data/make-crafted-items.ts [build]` regenerates `Data/CraftedItems.lua` from the client's tables;
-  - `bun addonsim test sim/tools/gathering-nodes.lua` regenerates `Data/GatheringNodes.lua`;
   - `bun tools/data/make-hidden-quests.ts [bundle tag]` regenerates `Data/HiddenQuests.lua` from Questie's blacklist
     and QuestieDB's traces (the latest Questie release by default): run it after a Questie or QuestieDB release.
-- **Checking QuestieDB:** `bun tools/data/check-questiedb.ts [build] > report.md` compares the simulator's QuestieDB
-  with the newest Forever client's tables (wago.tools): Forever's quest IDs it lacks, and experience amounts no
-  difficulty pays at their level. A list to report to QuestieDB.
 
   Generated files are never edited by hand.
 - **Releasing** (README.md, Releasing): a merge to main that raises the version (`bun run release:version patch`:
@@ -262,40 +220,15 @@ skipped is said too.
   CurseForge once its secret is set. The release scripts are in `tools/release/` (TypeScript, run by Bun; no dependencies).
 - **The product page** (README.md, The product page): https://vidlec.github.io/OneMoreQuest/, built by `bun run site`
   (`tools/site/build.ts`) from the addon's README and CHANGELOG and `site/site.json`, published by the Release
-  workflow on every merge. Its screenshots are committed in `site/media`; `bun run media [id]` remakes them from
-  `sim/scenarios/media/<id>.lua` (headless, the scenario's `saveScene(id, { only = {...} })` windows alone on a
-  transparent background). A change a screenshot shows: remake that picture, look at it, keep it with the change.
-  `bun run site:preview` serves it locally. A release's highlights (the changelog page, the release notes and
-  CurseForge's changelog open with them) are `site/releases/<version>.json`, their pictures media scenarios too.
-- **CI** (`.github/workflows/checks.yml`) runs the format, lint and unit checks and the release build on every
-  pull request. The simulator's scenarios run on a developer's machine only.
+  workflow on every merge. Its screenshots are committed in `site/media`; a change a screenshot shows keeps the
+  picture with the change. `bun run site:preview` serves it locally. A release's highlights (the changelog page, the
+  release notes and CurseForge's changelog open with them) are `site/releases/<version>.json`.
+- **CI** (`.github/workflows/checks.yml`) runs format, lint and unit checks, the pinned wow-ui-sim load test, and the
+  release build on every pull request.
 - **Design boards and the design system's sources** are in `tools/design/`. They are not shipped and not linted.
 
 ## Setup on a fresh machine
 
-Use one AddonSim checkout for all WoW: Forever addon repositories. On this machine it is at
-`~/Developer/wow-client-sim`; reuse that checkout rather than cloning one per addon repo. If it is missing:
-
-```
-git clone https://github.com/Vidlec/wow-client-sim.git ~/Developer/wow-client-sim
-cd ~/Developer/wow-client-sim && bun install && bun link && bun run tools:lua
-cd /path/to/OneMoreQuest && bun link addonsim && bun install
-```
-
-The `bun link addonsim` and `bun install` step is per project checkout; this repo already declares the local link in
-`package.json`. For a new addon repo without `addonsim.config.ts`, run `bun addonsim init` after linking, then review
-the generated config, scenario and agent instructions instead of overwriting project-specific files.
-
-AddonSim needs Bun and LuaJIT. Its first-run setup configures the game's AddOns folder, interface source and game files:
-run `bun run start` once from `~/Developer/wow-client-sim` and follow the setup page. On macOS its settings are in
-`~/Library/Application Support/AddonSim/settings.json`; on Windows they are in `%APPDATA%\AddonSim\settings.json`.
-Downloaded data (`cache/`, `interface/`, `saved/`) stays in the shared AddonSim checkout. For the game itself, point
-the game's `Interface\AddOns\OneMoreQuest` at this repo's `addons/OneMoreQuest` (a junction).
-
-## Windows: links and deleting
-
-`node_modules/addonsim` and the game's AddOns folder are directory junctions. A recursive delete of a folder that holds
-one (`git worktree remove --force`, `rm -rf`, `rmdir /s`) can follow the junction and empty its target: this once
-wiped the AddonSim checkout. Before deleting a folder that may hold a junction (a worktree after `bun install`, a
-copied `node_modules`), remove the junction itself first (`cmd /c rmdir <link>`, which leaves the target alone), or
-leave the folder in the temp directory.
+Install Bun and LuaJIT, then run `bun install`. The Lua lint and format commands also need `luacheck` and `stylua`
+on `PATH`; GitHub Actions installs the versions pinned in `.github/workflows/checks.yml`. For in-game testing, point
+the game's `Interface\AddOns\OneMoreQuest` at this repo's `addons/OneMoreQuest` (a junction on Windows).

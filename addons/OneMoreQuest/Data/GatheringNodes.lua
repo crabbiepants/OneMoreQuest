@@ -1,8 +1,8 @@
 local _, ns = ...
 
 -- The herbs and ores of the world, by their object ids in QuestieDB: where the game's Find Herbs and Find
--- Minerals can show a node on the minimap. Made by sim/tools/gathering-nodes.lua (run it again when the database
--- grows); MinimapPins keeps its marks off these places while that tracking is on.
+-- Minerals can show a node on the minimap. Captured from QuestieDB and kept with the addon; MinimapPins keeps its
+-- marks off these places while that tracking is on.
 ns.GatheringNodes = {
     herb = {
         1617,
