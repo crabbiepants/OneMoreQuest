@@ -2,7 +2,7 @@
 
 The instructions for AI agents working in this repository are in [CLAUDE.md](CLAUDE.md): read it first.
 
-The shared `wow-addons` plugin rules in `crabbiepants/wow-addons-plugin/rules/AGENTS.md` govern cross-addon policy. OneMoreQuest is the explicit
+The shared `wow-addons` plugin rules in `crabbiepants/wow-forever-devkit/rules/AGENTS.md` govern cross-addon policy. OneMoreQuest is the explicit
 exception for simulator policy: its local AddonSim/AddOnTest integration and testing guidance take precedence and
 must remain unchanged unless the maintainer explicitly requests a migration.
 
