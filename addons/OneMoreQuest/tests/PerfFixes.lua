@@ -200,9 +200,8 @@ test("MapMarks.warmGivers uses view bounds (not EVERYWHERE) and caches nil as NO
     assert(getQuestsCalls == 2, "each nil zone should only be queried once, got " .. getQuestsCalls)
 end)
 
-test("Core coalesces 10 burst QUEST_LOG_UPDATE events into 1 signature check", function()
+test("Core coalesces burst UNIT_QUEST_LOG_CHANGED and QUEST_LOG_UPDATE into 1 refresh timer", function()
     local timers = {}
-    local signatureCalls = 0
     local capturedOnEvent
     local env = setmetatable({
         CreateFrame = function()
@@ -265,22 +264,18 @@ test("Core coalesces 10 burst QUEST_LOG_UPDATE events into 1 signature check", f
     ns.registerModule({
         name = "QuestState",
         changes = {
+            UNIT_QUEST_LOG_CHANGED = function()
+                return true
+            end,
             QUEST_LOG_UPDATE = function()
-                signatureCalls = signatureCalls + 1
-                return false
+                return true
             end,
         },
     })
-    local source = readFile("Core/Core.lua")
-    assert(source:find("queueLogCheck%(%)"), "Core.lua should call queueLogCheck() for QUEST_LOG_UPDATE")
     assert(capturedOnEvent ~= nil, "expected OnEvent handler")
-    for _ = 1, 10 do
-        capturedOnEvent(nil, "QUEST_LOG_UPDATE")
-    end
-    assert(signatureCalls == 0, "expected 0 synchronous sig checks during burst, got " .. signatureCalls)
-    assert(#timers == 1, "expected exactly 1 deferred check timer, got " .. #timers)
-    timers[1].fn()
-    assert(signatureCalls == 1, "expected 1 signature check after debounce, got " .. signatureCalls)
+    capturedOnEvent(nil, "UNIT_QUEST_LOG_CHANGED")
+    capturedOnEvent(nil, "QUEST_LOG_UPDATE")
+    assert(#timers == 1, "expected 1 coalesced refresh timer for kill burst, got " .. #timers)
 end)
 
 test("MapHover skips updateBoth when map closed and mouse off minimap (with 1 cleanup pass)", function()

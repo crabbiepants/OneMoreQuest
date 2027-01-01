@@ -749,30 +749,6 @@ local function hasChanged(event, ...)
     return changed
 end
 
-local isLogCheckQueued = false
-
-local function runDeferredLogCheck()
-    isLogCheckQueued = false
-    if isRefreshQueued then
-        return
-    end
-    local changed = Timing.isRecording
-            and Timing.measure("change check QUEST_LOG_UPDATE", hasChanged, "QUEST_LOG_UPDATE")
-        or not Timing.isRecording and hasChanged("QUEST_LOG_UPDATE")
-    if changed then
-        Timing.noteCause("everything redrawn", "QUEST_LOG_UPDATE")
-        queueRefresh()
-    end
-end
-
-local function queueLogCheck()
-    if isLogCheckQueued or isRefreshQueued then
-        return
-    end
-    isLogCheckQueued = true
-    C_Timer.After(REFRESH_DELAY_SECONDS, runDeferredLogCheck)
-end
-
 ---The player moves, so distances and the minimap are redrawn every second.
 local function handleTick()
     runModules("tick")
@@ -892,11 +868,6 @@ local function handleEvent(_, event, ...)
         end
     end
     if isRefreshEvent[event] then
-        -- Burst QUEST_LOG_UPDATE events coalesce into one signature check after REFRESH_DELAY_SECONDS.
-        if event == "QUEST_LOG_UPDATE" and ns.frameNumber > 0 and C_Timer and C_Timer.After then
-            queueLogCheck()
-            return
-        end
         if
             Timing.isRecording and Timing.measure("change check " .. event, hasChanged, event, ...)
             or not Timing.isRecording and hasChanged(event, ...)
