@@ -11,6 +11,7 @@ ns.TrackedRecipes = TrackedRecipes
 local IS_RECRAFT = false -- (the recipes to make, not those remaking an item: Forever's professions have none)
 
 local onChange -- tells the tracker the recipes changed: given when the source is started
+local hasAny -- nil until checked; false short-circuits bag/currency events when no recipe is tracked
 local pendingItemIds = {} -- [itemId] = true: a reagent whose name was asked of the server, drawn again once it comes
 
 ---@return boolean hasApi The game has recipe tracking
@@ -96,7 +97,9 @@ end
 ---@return TrackerSection[] sections Every tracked recipe, in the game's order, checked as another addon's are
 function TrackedRecipes.getSections()
     local sections = {}
-    for _, recipeId in ipairs(getTrackedIds()) do
+    local ids = getTrackedIds()
+    hasAny = #ids > 0
+    for _, recipeId in ipairs(ids) do
         local isFine, section = pcall(readRecipe, recipeId) -- (one recipe the game answers oddly for stops no other)
         if isFine and section then
             sections[#sections + 1] = section
@@ -164,7 +167,13 @@ end
 -- Keeping it current --------------------------------------------------------------------------------------------------
 
 local function handleChange()
-    if onChange and #getTrackedIds() > 0 then
+    if not onChange or hasAny == false then
+        return
+    end
+    if hasAny == nil then
+        hasAny = #getTrackedIds() > 0
+    end
+    if hasAny then
         onChange()
     end
 end
@@ -178,6 +187,7 @@ ns.Integrations.register({
             group = "Professions", -- (under its heading, as on the game's tracker)
             start = function(notify)
                 onChange = notify
+                hasAny = nil
             end,
             getSections = TrackedRecipes.getSections,
             onClick = TrackedRecipes.click,
@@ -190,6 +200,7 @@ ns.registerModule({
     events = {
         -- (a recipe tracked or no longer: told even when it was the last one)
         TRACKED_RECIPE_UPDATE = function()
+            hasAny = nil
             if onChange then
                 onChange()
             end

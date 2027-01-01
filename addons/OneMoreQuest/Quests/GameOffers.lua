@@ -124,7 +124,13 @@ local function getPlayerMapSpot()
     local position = uiMapId and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(uiMapId, "player")
     if position and position.GetXY then
         local x, y = position:GetXY()
-        return uiMapId, x, y
+        if
+            type(x) == "number"
+            and type(y) == "number"
+            and not (issecretvalue and (issecretvalue(x) or issecretvalue(y)))
+        then
+            return uiMapId, x, y
+        end
     end
     return uiMapId, nil, nil
 end
@@ -256,8 +262,11 @@ end
 ---level now; nil once they have offered it, or the player has gone up a level since (worth asking again)
 function GameOffers.getRefusal(questId)
     local refusal = ns.getCharacterRecords("learnedRefusals")[questId]
+    if not refusal then
+        return nil
+    end
     local level = UnitLevel and UnitLevel("player") or 0
-    return refusal and refusal.level == level and refusal or nil
+    return refusal.level == level and refusal or nil
 end
 
 ---What the open dialog offers: a gossip window's list, a greeting's list, or the one quest being shown.
@@ -591,7 +600,7 @@ function GameOffers.printComparison()
 end
 
 function GameOffers.reset()
-    offersByMapId, requestedMapIds, calledLowLevel = {}, {}, nil
+    offersByMapId, signatureByMapId, requestedMapIds, calledLowLevel = {}, {}, {}, nil
 end
 
 ns.registerModule({

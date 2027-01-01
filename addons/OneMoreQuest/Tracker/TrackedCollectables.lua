@@ -13,6 +13,7 @@ ns.TrackedCollectables = TrackedCollectables
 local NAVIGABLE_TARGETS = { Vendor = true, JournalEncounter = true }
 
 local onChange -- tells the tracker the tracked things changed: given when the source is started
+local hasAny -- nil until checked; false short-circuits idle event checks when nothing is tracked
 
 ---@return boolean isEnabled The game has collections tracking, and it is switched on (Forever's realms have it)
 local function isEnabled()
@@ -37,11 +38,25 @@ end
 
 ---@return boolean hasAny Something is tracked
 local function hasTracked()
-    local hasAny = false
-    forEachTracked(function()
-        hasAny = true
-    end)
-    return hasAny
+    if hasAny ~= nil then
+        return hasAny
+    end
+    if not isEnabled() then
+        hasAny = false
+        return false
+    end
+    local types = C_ContentTracking.GetCollectableSourceTypes()
+    if types then
+        for _, trackableType in ipairs(types) do
+            local ids = C_ContentTracking.GetTrackedIDs(trackableType)
+            if ids and #ids > 0 then
+                hasAny = true
+                return true
+            end
+        end
+    end
+    hasAny = false
+    return false
 end
 
 ---@return boolean isTarget The target is of one of the types named (Enum.ContentTrackingTargetType's names)
@@ -99,13 +114,16 @@ end
 ---@return TrackerSection[] sections Every tracked thing, in the game's order, checked as another addon's are
 function TrackedCollectables.getSections()
     local sections = {}
+    local seenAny = false
     forEachTracked(function(trackableType, trackableId)
+        seenAny = true
         -- (one the game answers oddly for stops no other)
         local isFine, section = pcall(readTracked, trackableType, trackableId)
         if isFine and section then
             sections[#sections + 1] = section
         end
     end)
+    hasAny = seenAny
     return ns.TrackerSections.cleanSections(sections)
 end
 
@@ -206,6 +224,7 @@ ns.Integrations.register({
             group = "Collections", -- (under its heading, as on the game's tracker)
             start = function(notify)
                 onChange = notify
+                hasAny = nil
             end,
             getSections = TrackedCollectables.getSections,
             onClick = TrackedCollectables.click,
@@ -218,6 +237,7 @@ ns.registerModule({
     events = {
         -- (tracked or no longer: told even when it was the last one)
         CONTENT_TRACKING_UPDATE = function()
+            hasAny = nil
             if onChange then
                 onChange()
             end

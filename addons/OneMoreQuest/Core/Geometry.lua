@@ -48,6 +48,15 @@ local function readPlayerPosition()
     if not north then
         return nil
     end
+    if
+        cachedPosition
+        and cachedPosition.uiMapId == uiMapId
+        and cachedPosition.continentId == continentId
+        and cachedPosition.north == north
+        and cachedPosition.west == west
+    then
+        return cachedPosition
+    end
     return { uiMapId = uiMapId, continentId = continentId, north = north, west = west }
 end
 
@@ -81,26 +90,29 @@ end
 ---@return string? direction
 ---@return table? place The nearest place
 function Geometry.getNearest(places, player, getUiMapId)
-    local nearestDistance, nearestPlace
+    local nearestDistSq, nearestPlace
     if not player then
         return nil
     end
-    for _, place in ipairs(places) do
+    local playerContinent, playerNorth, playerWest = player.continentId, player.north, player.west
+    for index = 1, #places do
+        local place = places[index]
         if place.north == nil then
             local continentId, north, west = Geometry.getWorldPosition(getUiMapId(place.zoneId), place.x, place.y)
             place.continentId, place.north, place.west = continentId, north or false, west
         end
-        if place.north and place.continentId == player.continentId then
-            local distance = Geometry.getDistance(player.north, player.west, place.north, place.west)
-            if not nearestDistance or distance < nearestDistance then
-                nearestDistance, nearestPlace = distance, place
+        if place.north and place.continentId == playerContinent then
+            local dn, dw = place.north - playerNorth, place.west - playerWest
+            local distSq = dn * dn + dw * dw
+            if not nearestDistSq or distSq < nearestDistSq then
+                nearestDistSq, nearestPlace = distSq, place
             end
         end
     end
     if not nearestPlace then
         return nil
     end
-    return nearestDistance,
-        Geometry.getDirection(player.north, player.west, nearestPlace.north, nearestPlace.west),
+    return math.sqrt(nearestDistSq),
+        Geometry.getDirection(playerNorth, playerWest, nearestPlace.north, nearestPlace.west),
         nearestPlace
 end

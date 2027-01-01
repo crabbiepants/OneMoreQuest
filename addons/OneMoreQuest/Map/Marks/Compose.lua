@@ -462,11 +462,9 @@ function MapMarks.thinPoints(points, spacing)
     for _, point in ipairs(points) do
         local position = point.place and getWorldPlace(point.place)
         if position then
-            local cell = position[1]
-                .. ":"
-                .. math.floor(position[3] / spacing)
-                .. ":"
-                .. math.floor(position[2] / spacing)
+            local cell = ((position[1] * 4096 + math.floor(position[3] / spacing) + 2048) * 4096)
+                + math.floor(position[2] / spacing)
+                + 2048
             local rank = getSpawnRank(point.place)
             if not bestRank[cell] or rank < bestRank[cell] then
                 best[cell], bestRank[cell] = point, rank
@@ -795,20 +793,25 @@ end
 -- An objective's places, the one list while where quests lead stays what it was: asked of Location each time it is a
 -- new list of the same places (thousands of them for a quest whose item half the world drops), and what is kept by
 -- the list (its areas, its squares, what the kept drawing made of it) was kept for nothing.
-local keptPlaces, keptPlacesGeneration = {}, nil
+local keptPlaces, keptPlacesCount, keptPlacesGeneration = {}, 0, nil
+local MAX_KEPT_PLACES = 300
 
 ---@return table[] places An objective's places (Location.getObjectiveInfo's): shared, read only
 function MapMarks.getObjectivePlaces(questId, objectiveType, typeIndex)
     local generation = tostring(ns.Model.getWordsGeneration()) .. ":" .. tostring(ns.Database.getDungeonsVersion())
     if generation ~= keptPlacesGeneration then
-        keptPlaces, keptPlacesGeneration = {}, generation
+        keptPlaces, keptPlacesCount, keptPlacesGeneration = {}, 0, generation
     end
     local key = questId .. ":" .. objectiveType .. ":" .. typeIndex
     local places = keptPlaces[key]
     if not places then
         places = (ns.Location.getObjectiveInfo(questId, objectiveType, typeIndex))
         if ns.frameNumber > 0 then -- (in the tests, where no frames run, the quests' places change under a test)
+            if keptPlacesCount >= MAX_KEPT_PLACES then
+                keptPlaces, keptPlacesCount = {}, 0
+            end
             keptPlaces[key] = places
+            keptPlacesCount = keptPlacesCount + 1
         end
     end
     return places
@@ -1321,286 +1324,297 @@ local function getFoundPlaces(spoilers, questId, objectiveIndex)
     return found
 end
 
--- "Rough" (Spoilers): a dashed circle round each area of an objective's places instead of its spawns and shapes. Its
--- middle is moved off the area's own middle by a step fixed by the quest, so the circle does not give the middle away,
--- and its reach covers the whole area with room to spare.
-local ROUGH_MIN_YARDS = 90 -- a circle is never smaller round than this: a lone spawn's would point at it
-local ROUGH_REACH_YARDS = 40 -- how far past an area's outermost places it reaches, before the step
-local ROUGH_SHIFT = 0.45 -- the step off the area's middle, a share of its size
-local ROUGH_CACHE_LIMIT = 200 -- objectives' circles kept; the cache starts over past this
-local roughCache, roughCacheCount = {}, 0
-local zoneYards = {} -- [uiMapId] = { width, height } of its map in yards, or false where the game gives none
+local getObjectivesChoice, addRoughMarks
+do
+    -- "Rough" (Spoilers): a dashed circle round each area of an objective's places instead of its spawns and shapes. Its
+    -- middle is moved off the area's own middle by a step fixed by the quest, so the circle does not give the middle away,
+    -- and its reach covers the whole area with room to spare.
+    local ROUGH_MIN_YARDS = 90 -- a circle is never smaller round than this: a lone spawn's would point at it
+    local ROUGH_REACH_YARDS = 40 -- how far past an area's outermost places it reaches, before the step
+    local ROUGH_SHIFT = 0.45 -- the step off the area's middle, a share of its size
+    local ROUGH_CACHE_LIMIT = 200 -- objectives' circles kept; the cache starts over past this
+    local roughCache, roughCacheCount = {}, 0
+    local zoneYards = {} -- [uiMapId] = { width, height } of its map in yards, or false where the game gives none
 
----@return number width, number height A zone map's size in the world's yards (a guess where the game gives none)
-local function getZoneYards(uiMapId)
-    local yards = uiMapId and zoneYards[uiMapId]
-    if yards == nil and uiMapId then
-        local _, north, west = ns.Geometry.getWorldPosition(uiMapId, 0, 0)
-        local _, southNorth, eastWest = ns.Geometry.getWorldPosition(uiMapId, 100, 100)
-        yards = north
-                and southNorth
-                and west - eastWest > 0
-                and north - southNorth > 0
-                and { west - eastWest, north - southNorth }
-            or false
-        zoneYards[uiMapId] = yards
-    end
-    if not yards then
-        return DEFAULT_ZONE_YARDS, DEFAULT_ZONE_YARDS * 2 / 3
-    end
-    return yards[1], yards[2]
-end
-
----@return table[] circles An objective's rough circles, one for each of its places' areas (grouped in the world, as the
----map groups them), largest first: each { place = its middle (zoneId, x, y 0-100, as quest places are), radiusYards,
----size = how many places it holds, places = those places }. Worked out once for an objective's places; read only.
-function MapMarks.getRoughCircles(questId, objectiveIndex, places)
-    places = places or NONE
-    local key = questId .. ":" .. objectiveIndex .. ":" .. getPlacesKey(places)
-    local cached = roughCache[key]
-    if cached then
-        return cached
-    end
-    local circles = {}
-    local world = #places > 0 and getWorldAreas(places) or nil
-    local members = {}
-    for placeIndex, index in pairs(world and world.areaOf or NONE) do
-        members[index] = members[index] or {}
-        table.insert(members[index], places[placeIndex])
-    end
-    for index, list in ipairs(members) do
-        local anchor = places[world.anchors[index]]
-        local uiMapId = ns.Database.getUiMapId(anchor.zoneId)
-        -- How far the area reaches on its anchor's own map (places over a zone's edge left out of the measure)
-        local minX, maxX, minY, maxY = anchor.x, anchor.x, anchor.y, anchor.y
-        for _, place in ipairs(list) do
-            if place.x and place.x >= 0 and ns.Database.getUiMapId(place.zoneId) == uiMapId then
-                minX, maxX = math.min(minX, place.x), math.max(maxX, place.x)
-                minY, maxY = math.min(minY, place.y), math.max(maxY, place.y)
-            end
+    ---@return number width, number height A zone map's size in the world's yards (a guess where the game gives none)
+    local function getZoneYards(uiMapId)
+        local yards = uiMapId and zoneYards[uiMapId]
+        if yards == nil and uiMapId then
+            local _, north, west = ns.Geometry.getWorldPosition(uiMapId, 0, 0)
+            local _, southNorth, eastWest = ns.Geometry.getWorldPosition(uiMapId, 100, 100)
+            yards = north
+                    and southNorth
+                    and west - eastWest > 0
+                    and north - southNorth > 0
+                    and { west - eastWest, north - southNorth }
+                or false
+            zoneYards[uiMapId] = yards
         end
-        local widthYards, heightYards = getZoneYards(uiMapId)
-        local halfWidth, halfHeight = (maxX - minX) / 2 * widthYards / 100, (maxY - minY) / 2 * heightYards / 100
-        local reach =
-            math.max(math.sqrt(halfWidth * halfWidth + halfHeight * halfHeight) + ROUGH_REACH_YARDS, ROUGH_MIN_YARDS)
-        -- The step's direction, from where the area is alone: the same in every session, and the same for every
-        -- objective and every quest hunting there, so their circles lie on one another (a fan of circles shifted
-        -- each its own way was clutter, and where they all overlapped gave the middle away)
-        local seed = (anchor.zoneId or 0) * 12.9898
-            + math.floor(anchor.x + 0.5) * 78.233
-            + math.floor(anchor.y + 0.5) * 37.719
-        local angle = ((math.sin(seed) * 43758.5453) % 1) * 2 * math.pi
-        local shift = reach * ROUGH_SHIFT
-        local x = (minX + maxX) / 2 + shift * math.cos(angle) / widthYards * 100
-        local y = (minY + maxY) / 2 - shift * math.sin(angle) / heightYards * 100
-        circles[#circles + 1] = {
-            place = {
-                zoneId = anchor.zoneId,
-                groupZoneId = anchor.groupZoneId,
-                mapZoneId = anchor.mapZoneId,
-                x = math.max(0, math.min(100, x)),
-                y = math.max(0, math.min(100, y)),
-                dungeonName = anchor.dungeonName,
-                dungeonZoneId = anchor.dungeonZoneId,
-            },
-            radiusYards = reach + shift,
-            size = world.sizes[index],
-            places = list,
-            order = index,
-        }
-    end
-    table.sort(circles, function(first, second)
-        if first.size ~= second.size then
-            return first.size > second.size
+        if not yards then
+            return DEFAULT_ZONE_YARDS, DEFAULT_ZONE_YARDS * 2 / 3
         end
-        return first.order < second.order
-    end)
-    if roughCacheCount >= ROUGH_CACHE_LIMIT then
-        roughCache, roughCacheCount = {}, 0
+        return yards[1], yards[2]
     end
-    roughCache[key] = circles
-    roughCacheCount = roughCacheCount + 1
-    return circles
-end
 
----@return boolean isSeen A rough circle may be drawn: some of its area lies out of the map's fog (kept on the circle
----until anything the player found or chose changes, Spoilers.getKey)
-local function isCircleSeen(spoilers, questId, circle)
-    local key = spoilers.getKey()
-    if circle.seenKey ~= key then
-        circle.seenKey, circle.isSeen = key, isAnyUnfogged(spoilers, questId, circle.places)
-    end
-    return circle.isSeen
-end
-
----@return { x: number, y: number, radius: number, zoneId: number? }? circle A rough circle on a map: its middle in
----fractions of the map, its radius a fraction of the map's width; nil when its middle is not on this map
-local function placeRoughCircle(circle, mapId)
-    local point = composePoints({ circle.place }, mapId)[1]
-    local mapYards = point and MapMarks.getMapYards and MapMarks.getMapYards(mapId)
-    if not point or not mapYards then
-        return nil
-    end
-    return { x = point.x, y = point.y, radius = circle.radiusYards / mapYards, zoneId = point.zoneId }
-end
-
-local HIDDEN_STEP = { isHidden = true, places = NONE, spawns = NONE } -- (shared: read only)
-
----@return boolean isInside Every place of what is left of the quest is inside a dungeon (placed at its entrances)
-local function isLeftInDungeons(entry)
-    local typeIndexes, isAny = {}, false
-    for _, objective in ipairs(entry.objectives or NONE) do
-        typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
-        if not objective.isFinished then
-            for _, place in
-                ipairs(ns.Location.getObjectiveInfo(entry.questId, objective.type, typeIndexes[objective.type]) or NONE)
-            do
-                if not place.dungeonZoneId then
-                    return false
+    ---@return table[] circles An objective's rough circles, one for each of its places' areas (grouped in the world, as the
+    ---map groups them), largest first: each { place = its middle (zoneId, x, y 0-100, as quest places are), radiusYards,
+    ---size = how many places it holds, places = those places }. Worked out once for an objective's places; read only.
+    function MapMarks.getRoughCircles(questId, objectiveIndex, places)
+        places = places or NONE
+        local key = questId .. ":" .. objectiveIndex .. ":" .. getPlacesKey(places)
+        local cached = roughCache[key]
+        if cached then
+            return cached
+        end
+        local circles = {}
+        local world = #places > 0 and getWorldAreas(places) or nil
+        local members = {}
+        for placeIndex, index in pairs(world and world.areaOf or NONE) do
+            members[index] = members[index] or {}
+            table.insert(members[index], places[placeIndex])
+        end
+        for index, list in ipairs(members) do
+            local anchor = places[world.anchors[index]]
+            local uiMapId = ns.Database.getUiMapId(anchor.zoneId)
+            -- How far the area reaches on its anchor's own map (places over a zone's edge left out of the measure)
+            local minX, maxX, minY, maxY = anchor.x, anchor.x, anchor.y, anchor.y
+            for _, place in ipairs(list) do
+                if place.x and place.x >= 0 and ns.Database.getUiMapId(place.zoneId) == uiMapId then
+                    minX, maxX = math.min(minX, place.x), math.max(maxX, place.x)
+                    minY, maxY = math.min(minY, place.y), math.max(maxY, place.y)
                 end
-                isAny = true
             end
+            local widthYards, heightYards = getZoneYards(uiMapId)
+            local halfWidth, halfHeight = (maxX - minX) / 2 * widthYards / 100, (maxY - minY) / 2 * heightYards / 100
+            local reach = math.max(
+                math.sqrt(halfWidth * halfWidth + halfHeight * halfHeight) + ROUGH_REACH_YARDS,
+                ROUGH_MIN_YARDS
+            )
+            -- The step's direction, from where the area is alone: the same in every session, and the same for every
+            -- objective and every quest hunting there, so their circles lie on one another (a fan of circles shifted
+            -- each its own way was clutter, and where they all overlapped gave the middle away)
+            local seed = (anchor.zoneId or 0) * 12.9898
+                + math.floor(anchor.x + 0.5) * 78.233
+                + math.floor(anchor.y + 0.5) * 37.719
+            local angle = ((math.sin(seed) * 43758.5453) % 1) * 2 * math.pi
+            local shift = reach * ROUGH_SHIFT
+            local x = (minX + maxX) / 2 + shift * math.cos(angle) / widthYards * 100
+            local y = (minY + maxY) / 2 - shift * math.sin(angle) / heightYards * 100
+            circles[#circles + 1] = {
+                place = {
+                    zoneId = anchor.zoneId,
+                    groupZoneId = anchor.groupZoneId,
+                    mapZoneId = anchor.mapZoneId,
+                    x = math.max(0, math.min(100, x)),
+                    y = math.max(0, math.min(100, y)),
+                    dungeonName = anchor.dungeonName,
+                    dungeonZoneId = anchor.dungeonZoneId,
+                },
+                radiusYards = reach + shift,
+                size = world.sizes[index],
+                places = list,
+                order = index,
+            }
         end
+        table.sort(circles, function(first, second)
+            if first.size ~= second.size then
+                return first.size > second.size
+            end
+            return first.order < second.order
+        end)
+        if roughCacheCount >= ROUGH_CACHE_LIMIT then
+            roughCache, roughCacheCount = {}, 0
+        end
+        roughCache[key] = circles
+        roughCacheCount = roughCacheCount + 1
+        return circles
     end
-    return isAny
-end
 
----@return string choice Where a quest's objectives show (Spoilers): "rough" is "exact" for one done inside a dungeon,
----whose only place on the map is the entrance; that says no more than "in this dungeon" (the Dungeons choice decides
----whether the dungeon shows at all), and circles round an entrance said nothing
-local function getObjectivesChoice(spoilers, entry)
-    local choice = spoilers.get("objectives", entry.questId)
-    if choice == "rough" and isLeftInDungeons(entry) then
-        return "exact"
+    ---@return boolean isSeen A rough circle may be drawn: some of its area lies out of the map's fog (kept on the circle
+    ---until anything the player found or chose changes, Spoilers.getKey)
+    local function isCircleSeen(spoilers, questId, circle)
+        local key = spoilers.getKey()
+        if circle.seenKey ~= key then
+            circle.seenKey, circle.isSeen = key, isAnyUnfogged(spoilers, questId, circle.places)
+        end
+        return circle.isSeen
     end
-    return choice
-end
 
----What of a quest's step may be shown while something is held back, for the minimap (the world map
----draws the same from MapMarks.compose).
----@return table? step nil when all of it shows as it is. Else { isHidden = nothing of it shows, places = where its
----pointer may lead (the rough circles' middles, the places found), spawns = places to mark (found),
----circles = its rough circles (rough only) }
-function MapMarks.getShownStep(entry, spoilers)
-    if not spoilers then
-        return nil
+    ---@return { x: number, y: number, radius: number, zoneId: number? }? circle A rough circle on a map: its middle in
+    ---fractions of the map, its radius a fraction of the map's width; nil when its middle is not on this map
+    local function placeRoughCircle(circle, mapId)
+        local point = composePoints({ circle.place }, mapId)[1]
+        local mapYards = point and MapMarks.getMapYards and MapMarks.getMapYards(mapId)
+        if not point or not mapYards then
+            return nil
+        end
+        return { x = point.x, y = point.y, radius = circle.radiusYards / mapYards, zoneId = point.zoneId }
     end
-    local questId = entry.questId
-    if entry.isTurnIn or entry.eventText then
-        return not MapMarks.isTurnInShown(spoilers, questId) and HIDDEN_STEP or nil
-    end
-    local choice = getObjectivesChoice(spoilers, entry)
-    if choice == "exact" then
-        return nil
-    elseif choice == "hidden" then
-        return HIDDEN_STEP
-    end
-    local step = { places = {}, spawns = {}, circles = choice == "rough" and {} or nil }
-    local typeIndexes = {}
-    for objectiveIndex, objective in ipairs(entry.objectives or NONE) do
-        typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
-        if not objective.isFinished then
-            if step.circles then
-                local places = ns.Location.getObjectiveInfo(questId, objective.type, typeIndexes[objective.type])
-                for _, circle in ipairs(MapMarks.getRoughCircles(questId, objectiveIndex, places)) do
-                    if isCircleSeen(spoilers, questId, circle) then
-                        step.circles[#step.circles + 1] = circle
-                        step.places[#step.places + 1] = circle.place
+
+    local HIDDEN_STEP = { isHidden = true, places = NONE, spawns = NONE } -- (shared: read only)
+
+    ---@return boolean isInside Every place of what is left of the quest is inside a dungeon (placed at its entrances)
+    local function isLeftInDungeons(entry)
+        local typeIndexes, isAny = {}, false
+        for _, objective in ipairs(entry.objectives or NONE) do
+            typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
+            if not objective.isFinished then
+                for _, place in
+                    ipairs(
+                        ns.Location.getObjectiveInfo(entry.questId, objective.type, typeIndexes[objective.type]) or NONE
+                    )
+                do
+                    if not place.dungeonZoneId then
+                        return false
                     end
-                end
-            else
-                for _, place in ipairs(getFoundPlaces(spoilers, questId, objectiveIndex)) do
-                    step.places[#step.places + 1] = place
-                    step.spawns[#step.spawns + 1] = place
+                    isAny = true
                 end
             end
         end
+        return isAny
     end
-    step.isHidden = #step.places == 0
-    return step
-end
 
----"Rough": the quest's marks at the middles of its rough circles, each saying "Somewhere here" and who drops the item
----as far as the player chose, and no spawn or exact area. Out of focus one mark, every circle drawn.
-local function addRoughMarks(marks, entry, mapId, isFocused, number, spoilers, title)
-    local typeIndexes, quiet, samePlace = {}, {}, {}
-    local firstFocusedMark = #marks + 1
-    local progress = MapMarks.getProgress(entry)
-    local somewhere = ns.L("Somewhere here")
-    for objectiveIndex, objective in ipairs(entry.objectives) do
-        typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
-        if not objective.isFinished then
-            local typeIndex = typeIndexes[objective.type]
-            local glyph = MapMarks.getObjectiveGlyph(objective)
-            local dropText
-            if objective.type == "item" then
-                local target = ns.Location.getObjectiveTarget(entry.questId, "item", typeIndex)
-                dropText = target and target.itemId and getDropText(spoilers, entry.questId, target.itemId)
-            end
-            local places = ns.Location.getObjectiveInfo(entry.questId, objective.type, typeIndex)
-            for _, circle in ipairs(MapMarks.getRoughCircles(entry.questId, objectiveIndex, places)) do
-                local placed = isCircleSeen(spoilers, entry.questId, circle) and placeRoughCircle(circle, mapId)
-                local text = placed and getObjectiveText(objective, circle.place.dungeonName)
-                -- Another objective's circle in the same spot (the same creatures, the same area): one mark for both
-                local same = placed and samePlace[string.format("%.1f:%.1f", placed.x * 100, placed.y * 100)]
-                if same then
-                    table.insert(same.lines, 2, text)
-                    for _, line in ipairs(same.counted) do
-                        line.lineIndex = line.lineIndex + 1
+    ---@return string choice Where a quest's objectives show (Spoilers): "rough" is "exact" for one done inside a dungeon,
+    ---whose only place on the map is the entrance; that says no more than "in this dungeon" (the Dungeons choice decides
+    ---whether the dungeon shows at all), and circles round an entrance said nothing
+    getObjectivesChoice = function(spoilers, entry)
+        local choice = spoilers.get("objectives", entry.questId)
+        if choice == "rough" and isLeftInDungeons(entry) then
+            return "exact"
+        end
+        return choice
+    end
+
+    ---What of a quest's step may be shown while something is held back, for the minimap (the world map
+    ---draws the same from MapMarks.compose).
+    ---@return table? step nil when all of it shows as it is. Else { isHidden = nothing of it shows, places = where its
+    ---pointer may lead (the rough circles' middles, the places found), spawns = places to mark (found),
+    ---circles = its rough circles (rough only) }
+    function MapMarks.getShownStep(entry, spoilers)
+        if not spoilers then
+            return nil
+        end
+        local questId = entry.questId
+        if entry.isTurnIn or entry.eventText then
+            return not MapMarks.isTurnInShown(spoilers, questId) and HIDDEN_STEP or nil
+        end
+        local choice = getObjectivesChoice(spoilers, entry)
+        if choice == "exact" then
+            return nil
+        elseif choice == "hidden" then
+            return HIDDEN_STEP
+        end
+        local step = { places = {}, spawns = {}, circles = choice == "rough" and {} or nil }
+        local typeIndexes = {}
+        for objectiveIndex, objective in ipairs(entry.objectives or NONE) do
+            typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
+            if not objective.isFinished then
+                if step.circles then
+                    local places = ns.Location.getObjectiveInfo(questId, objective.type, typeIndexes[objective.type])
+                    for _, circle in ipairs(MapMarks.getRoughCircles(questId, objectiveIndex, places)) do
+                        if isCircleSeen(spoilers, questId, circle) then
+                            step.circles[#step.circles + 1] = circle
+                            step.places[#step.places + 1] = circle.place
+                        end
                     end
-                    same.counted[#same.counted + 1] =
-                        { objectiveIndex = objectiveIndex, dungeonName = circle.place.dungeonName, lineIndex = 2 }
-                    if same.labels and isFocused then
-                        same.labels[#same.labels + 1] = { text = text, glyph = glyph }
-                    end
-                    same.roughCircles[1].radius = math.max(same.roughCircles[1].radius, placed.radius)
-                    placed = nil
-                end
-                if placed then
-                    local mark = {
-                        kind = "objective",
-                        x = placed.x,
-                        y = placed.y,
-                        questId = entry.questId,
-                        isFocused = isFocused,
-                        glyph = glyph,
-                        zoneId = placed.zoneId or entry.zoneId,
-                        number = number,
-                        progress = progress,
-                        isRough = true,
-                        lines = { title, text, somewhere, dropText },
-                        -- (no spawns and no areas: the circle is all there is to see)
-                        labels = {},
-                        areas = {},
-                        points = {},
-                        roughCircles = { placed },
-                        size = circle.size,
-                        counted = {
-                            { objectiveIndex = objectiveIndex, dungeonName = circle.place.dungeonName, lineIndex = 2 },
-                        },
-                    }
-                    samePlace[string.format("%.1f:%.1f", placed.x * 100, placed.y * 100)] = mark
-                    if isFocused then
-                        mark.labels[1] = { text = text, glyph = glyph }
-                        mark.counted[1].label = mark.labels[1]
-                        addFocusedMark(marks, mark, firstFocusedMark)
-                    else
-                        quiet[#quiet + 1] = mark
+                else
+                    for _, place in ipairs(getFoundPlaces(spoilers, questId, objectiveIndex)) do
+                        step.places[#step.places + 1] = place
+                        step.spawns[#step.spawns + 1] = place
                     end
                 end
             end
         end
+        step.isHidden = #step.places == 0
+        return step
     end
-    if #quiet > 0 then
-        local largest, circles = quiet[1], {}
-        for _, mark in ipairs(quiet) do
-            if mark.size > largest.size then
-                largest = mark
+
+    ---"Rough": the quest's marks at the middles of its rough circles, each saying "Somewhere here" and who drops the item
+    ---as far as the player chose, and no spawn or exact area. Out of focus one mark, every circle drawn.
+    addRoughMarks = function(marks, entry, mapId, isFocused, number, spoilers, title)
+        local typeIndexes, quiet, samePlace = {}, {}, {}
+        local firstFocusedMark = #marks + 1
+        local progress = MapMarks.getProgress(entry)
+        local somewhere = ns.L("Somewhere here")
+        for objectiveIndex, objective in ipairs(entry.objectives) do
+            typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
+            if not objective.isFinished then
+                local typeIndex = typeIndexes[objective.type]
+                local glyph = MapMarks.getObjectiveGlyph(objective)
+                local dropText
+                if objective.type == "item" then
+                    local target = ns.Location.getObjectiveTarget(entry.questId, "item", typeIndex)
+                    dropText = target and target.itemId and getDropText(spoilers, entry.questId, target.itemId)
+                end
+                local places = ns.Location.getObjectiveInfo(entry.questId, objective.type, typeIndex)
+                for _, circle in ipairs(MapMarks.getRoughCircles(entry.questId, objectiveIndex, places)) do
+                    local placed = isCircleSeen(spoilers, entry.questId, circle) and placeRoughCircle(circle, mapId)
+                    local text = placed and getObjectiveText(objective, circle.place.dungeonName)
+                    -- Another objective's circle in the same spot (the same creatures, the same area): one mark for both
+                    local same = placed and samePlace[string.format("%.1f:%.1f", placed.x * 100, placed.y * 100)]
+                    if same then
+                        table.insert(same.lines, 2, text)
+                        for _, line in ipairs(same.counted) do
+                            line.lineIndex = line.lineIndex + 1
+                        end
+                        same.counted[#same.counted + 1] =
+                            { objectiveIndex = objectiveIndex, dungeonName = circle.place.dungeonName, lineIndex = 2 }
+                        if same.labels and isFocused then
+                            same.labels[#same.labels + 1] = { text = text, glyph = glyph }
+                        end
+                        same.roughCircles[1].radius = math.max(same.roughCircles[1].radius, placed.radius)
+                        placed = nil
+                    end
+                    if placed then
+                        local mark = {
+                            kind = "objective",
+                            x = placed.x,
+                            y = placed.y,
+                            questId = entry.questId,
+                            isFocused = isFocused,
+                            glyph = glyph,
+                            zoneId = placed.zoneId or entry.zoneId,
+                            number = number,
+                            progress = progress,
+                            isRough = true,
+                            lines = { title, text, somewhere, dropText },
+                            -- (no spawns and no areas: the circle is all there is to see)
+                            labels = {},
+                            areas = {},
+                            points = {},
+                            roughCircles = { placed },
+                            size = circle.size,
+                            counted = {
+                                {
+                                    objectiveIndex = objectiveIndex,
+                                    dungeonName = circle.place.dungeonName,
+                                    lineIndex = 2,
+                                },
+                            },
+                        }
+                        samePlace[string.format("%.1f:%.1f", placed.x * 100, placed.y * 100)] = mark
+                        if isFocused then
+                            mark.labels[1] = { text = text, glyph = glyph }
+                            mark.counted[1].label = mark.labels[1]
+                            addFocusedMark(marks, mark, firstFocusedMark)
+                        else
+                            quiet[#quiet + 1] = mark
+                        end
+                    end
+                end
             end
-            circles[#circles + 1] = mark.roughCircles[1]
         end
-        largest.roughCircles, largest.labels, largest.areas, largest.points = circles, nil, nil, nil
-        marks[#marks + 1] = largest
+        if #quiet > 0 then
+            local largest, circles = quiet[1], {}
+            for _, mark in ipairs(quiet) do
+                if mark.size > largest.size then
+                    largest = mark
+                end
+                circles[#circles + 1] = mark.roughCircles[1]
+            end
+            largest.roughCircles, largest.labels, largest.areas, largest.points = circles, nil, nil, nil
+            marks[#marks + 1] = largest
+        end
     end
 end
 
@@ -1881,7 +1895,8 @@ function MapMarks.composeSourcePoints(zones, mapId, drops)
     return points, labels
 end
 
-local giverQuestsByZone, giverQuestsKey = {}, nil
+local giverQuestsByZone, giverQuestsCount, giverQuestsKey = {}, 0, nil
+local MAX_GIVER_ZONES = 48
 MapMarks.GIVER_ZONES_AT_ONCE = 4 -- zones whose quests to pick up are worked out at one drawing (the kept drawing's)
 -- Where a quest to pick up starts, as areas on a map, kept with its places (a quest's own list, while the quests to
 -- pick up stay what they are): hundreds of quests, each worked out again at every drawing. For the kept drawing only,
@@ -1951,7 +1966,7 @@ local function useGiverLists()
     local options = { shouldShowLowLevel = ns.settings.shouldShowLowLevel, shouldIncludeEntrances = true }
     local changeKey = ns.Availability.getChangeKey() .. "|" .. tostring(options.shouldShowLowLevel)
     if changeKey ~= giverQuestsKey then
-        giverQuestsByZone, giverQuestsKey = {}, changeKey
+        giverQuestsByZone, giverQuestsCount, giverQuestsKey = {}, 0, changeKey
     end
     return options, changeKey
 end
@@ -1989,7 +2004,11 @@ function MapMarks.getZoneGiverQuests(zoneId, pacing)
     pacing.workedOut = pacing.workedOut + 1
     zoneQuests = ns.Availability.getQuests(zoneId, pacing.options)
     if ns.frameNumber > 0 then -- (in the tests, where no frames run, the quests change under a test)
+        if giverQuestsCount >= MAX_GIVER_ZONES then
+            giverQuestsByZone, giverQuestsCount = {}, 0
+        end
         giverQuestsByZone[zoneId] = zoneQuests
+        giverQuestsCount = giverQuestsCount + 1
     end
     return zoneQuests
 end
@@ -2091,7 +2110,11 @@ function MapMarks.warmGivers(mapId)
     end
     for _, zoneId in ipairs(warmedZoneIds) do
         if not giverQuestsByZone[zoneId] then
+            if giverQuestsCount >= MAX_GIVER_ZONES then
+                giverQuestsByZone, giverQuestsCount = {}, 0
+            end
             giverQuestsByZone[zoneId] = ns.Availability.getQuests(zoneId, options) or NONE
+            giverQuestsCount = giverQuestsCount + 1
             return true
         end
     end
@@ -2346,29 +2369,44 @@ end
 ---quests not ready yet, the "!", its tooltip saying what will be handed in there. The quest selected to pick up
 ---keeps its own "!", so it still stands out.
 ---@return MapMark[] marks
-function MapMarks.joinGiversAndTurnIns(marks)
-    local givers = {}
+local function bucketGiversByHands(marks)
+    local giversByHands, hasGivers = {}, false
     for _, mark in ipairs(marks) do
         -- (a hint stands for no one NPC: it never joins a turn-in's mark)
         if mark.kind == "giver" and not mark.itemIcon and not mark.isFocused and not mark.isHint then
-            mark.handsKey = mark.handsKey or getHandsKey(mark.questId, "startedBy")
-            givers[#givers + 1] = mark
+            local key = mark.handsKey or getHandsKey(mark.questId, "startedBy")
+            mark.handsKey = key
+            if key then
+                hasGivers = true
+                local bucket = giversByHands[key]
+                if not bucket then
+                    bucket = {}
+                    giversByHands[key] = bucket
+                end
+                bucket[#bucket + 1] = mark
+            end
         elseif mark.kind == "turnIn" then
             mark.handsKey = mark.handsKey or getHandsKey(mark.questId, "finishedBy")
         end
     end
-    if #givers == 0 then
+    return giversByHands, hasGivers
+end
+
+function MapMarks.joinGiversAndTurnIns(marks)
+    local giversByHands, hasGivers = bucketGiversByHands(marks)
+    if not hasGivers then
         return marks
     end
     local absorbed, kept = {}, {}
     for _, mark in ipairs(marks) do
-        if mark.kind == "turnIn" and not mark.isPreview then
-            for _, giver in ipairs(givers) do
+        local bucket = mark.kind == "turnIn" and not mark.isPreview and mark.handsKey and giversByHands[mark.handsKey]
+        if bucket then
+            for _, giver in ipairs(bucket) do
                 if not absorbed[giver] and isSameHands(giver, mark, giver.handsKey, mark.handsKey) then
                     local offered = getQuestLines(giver)
                     if mark.isPending then
                         -- Nothing ready: the "!" stands, and says what will be handed in here later
-                        giver.lines = { unpack(giver.lines) }
+                        giver.lines = copyList(giver.lines)
                         giver.lines[#giver.lines + 1] = ns.L("Later, hand in here:")
                         for _, line in ipairs(getQuestLines(mark)) do
                             giver.lines[#giver.lines + 1] = line
@@ -2378,7 +2416,7 @@ function MapMarks.joinGiversAndTurnIns(marks)
                         -- A quest ready: the "?" stands, with the "!" as its badge and the offers in its tooltip
                         mark.offerCount = giver.questIds and #giver.questIds or 1
                         mark.offerQuestIds = giver.questIds or { giver.questId }
-                        mark.lines = { unpack(mark.lines) }
+                        mark.lines = copyList(mark.lines)
                         mark.lines[#mark.lines + 1] = ns.L("Also offers:")
                         for _, line in ipairs(offered) do
                             mark.lines[#mark.lines + 1] = line
@@ -2403,18 +2441,22 @@ end
 ---another. The followed quest's goes first. A turn-in shown for a quest not taken yet keeps its own mark.
 ---@return MapMark[] marks All the marks, the turn-ins merged, in their order
 function MapMarks.mergeTurnIns(marks)
-    local spots, kept = {}, {}
+    local spotsByHands, kept = {}, {}
     for _, mark in ipairs(marks) do
         if mark.kind == "turnIn" and not mark.isPreview then
-            mark.handsKey = getHandsKey(mark.questId, "finishedBy")
+            local key = getHandsKey(mark.questId, "finishedBy")
+            mark.handsKey = key
             local spot
-            for _, other in ipairs(spots) do
-                if
-                    other.isPending == (mark.isPending == true)
-                    and isSameHands(other, mark, other.handsKey, mark.handsKey)
-                then
-                    spot = other
-                    break
+            local bucket = key and spotsByHands[key]
+            if bucket then
+                for _, other in ipairs(bucket) do
+                    if
+                        other.isPending == (mark.isPending == true)
+                        and isSameHands(other, mark, other.handsKey, key)
+                    then
+                        spot = other
+                        break
+                    end
                 end
             end
             if spot then
@@ -2423,11 +2465,17 @@ function MapMarks.mergeTurnIns(marks)
                 spot = {
                     x = mark.x,
                     y = mark.y,
-                    handsKey = mark.handsKey,
+                    handsKey = key,
                     isPending = mark.isPending == true,
                     members = { mark },
                 }
-                spots[#spots + 1] = spot
+                if key then
+                    if not bucket then
+                        bucket = {}
+                        spotsByHands[key] = bucket
+                    end
+                    bucket[#bucket + 1] = spot
+                end
                 kept[#kept + 1] = spot
             end
         else
@@ -2472,25 +2520,33 @@ end
 ---item keeps its own mark, the item's picture.
 ---@return MapMark[] marks
 function MapMarks.mergeGivers(givers)
-    local merged, spots = {}, {}
+    local merged, spotsByHands = {}, {}
     for _, mark in ipairs(givers) do
-        local spot
+        local spot, key, bucket
         if not mark.itemIcon then
             -- (hints on one spot share a mark, whoever gives them: a hint never says that two quests share a giver)
-            mark.handsKey = mark.isHint and "hint" or getHandsKey(mark.questId, "startedBy")
-            for _, other in ipairs(spots) do
-                if isSameHands(other, mark, other.handsKey, mark.handsKey) then
-                    spot = other
-                    break
+            key = mark.isHint and "hint" or getHandsKey(mark.questId, "startedBy")
+            mark.handsKey = key
+            bucket = key and spotsByHands[key]
+            if bucket then
+                for _, other in ipairs(bucket) do
+                    if isSameHands(other, mark, other.handsKey, key) then
+                        spot = other
+                        break
+                    end
                 end
             end
         end
         if spot then
             spot.members[#spot.members + 1] = mark
         else
-            local entry = { x = mark.x, y = mark.y, handsKey = mark.handsKey, members = { mark } }
-            if not mark.itemIcon then
-                spots[#spots + 1] = entry
+            local entry = { x = mark.x, y = mark.y, handsKey = key, members = { mark } }
+            if key then
+                if not bucket then
+                    bucket = {}
+                    spotsByHands[key] = bucket
+                end
+                bucket[#bucket + 1] = entry
             end
             merged[#merged + 1] = entry
         end
@@ -2619,147 +2675,150 @@ function MapMarks.getFocusedQuestId()
     return ns.Focus.get()
 end
 
----Marks that fall on a dungeon's entrance, two or more, become one: the dungeon's mark with how many quests
----of the log are inside and how many are to pick up there. Hovering it lists them, the focused one first, and
----clicking it opens the dungeon's run plan. On the dungeon's own map its marks stay apart.
----While something is held back (Spoilers), a dungeon held back gets no mark of its own: its quests' marks stay apart.
----@return table groups, number[] order The marks inside each dungeon ([dungeon's area] = { dungeon, indexes }), the
----dungeons in the order first met. None for the dungeon whose own map is shown, nor one held back (Spoilers).
-local function groupByDungeon(marks, mapId, spoilers)
-    local areaId = ns.Database.getAreaId(mapId)
-    local shownZoneId = areaId and ns.Database.getParentZoneId(areaId)
-    local groups, order = {}, {}
-    for index, mark in ipairs(marks) do
-        local dungeon = mark.zoneId and ns.Database.getDungeon(mark.zoneId)
-        if
-            dungeon
-            and dungeon.areaId ~= shownZoneId
-            and (not spoilers or MapMarks.isDungeonShown(spoilers, dungeon.areaId))
-        then
-            if not groups[dungeon.areaId] then
-                groups[dungeon.areaId] = { dungeon = dungeon, indexes = {} }
-                order[#order + 1] = dungeon.areaId
+local groupDungeonMarks
+do
+    ---Marks that fall on a dungeon's entrance, two or more, become one: the dungeon's mark with how many quests
+    ---of the log are inside and how many are to pick up there. Hovering it lists them, the focused one first, and
+    ---clicking it opens the dungeon's run plan. On the dungeon's own map its marks stay apart.
+    ---While something is held back (Spoilers), a dungeon held back gets no mark of its own: its quests' marks stay apart.
+    ---@return table groups, number[] order The marks inside each dungeon ([dungeon's area] = { dungeon, indexes }), the
+    ---dungeons in the order first met. None for the dungeon whose own map is shown, nor one held back (Spoilers).
+    local function groupByDungeon(marks, mapId, spoilers)
+        local areaId = ns.Database.getAreaId(mapId)
+        local shownZoneId = areaId and ns.Database.getParentZoneId(areaId)
+        local groups, order = {}, {}
+        for index, mark in ipairs(marks) do
+            local dungeon = mark.zoneId and ns.Database.getDungeon(mark.zoneId)
+            if
+                dungeon
+                and dungeon.areaId ~= shownZoneId
+                and (not spoilers or MapMarks.isDungeonShown(spoilers, dungeon.areaId))
+            then
+                if not groups[dungeon.areaId] then
+                    groups[dungeon.areaId] = { dungeon = dungeon, indexes = {} }
+                    order[#order + 1] = dungeon.areaId
+                end
+                table.insert(groups[dungeon.areaId].indexes, index)
             end
-            table.insert(groups[dungeon.areaId].indexes, index)
         end
+        return groups, order
     end
-    return groups, order
-end
 
--- A dungeon's quests in its tooltip: the focused one first, then the quests of the log, then those to pick up, each
--- by its number
-local function isMemberFirst(first, second)
-    if (first.isFocused == true) ~= (second.isFocused == true) then
-        return first.isFocused == true
+    -- A dungeon's quests in its tooltip: the focused one first, then the quests of the log, then those to pick up, each
+    -- by its number
+    local function isMemberFirst(first, second)
+        if (first.isFocused == true) ~= (second.isFocused == true) then
+            return first.isFocused == true
+        end
+        if (first.kind == "giver") ~= (second.kind == "giver") then
+            return second.kind == "giver"
+        end
+        return (first.number or 99) < (second.number or 99)
     end
-    if (first.kind == "giver") ~= (second.kind == "giver") then
-        return second.kind == "giver"
-    end
-    return (first.number or 99) < (second.number or 99)
-end
 
-local ENTRANCE_SPREAD = 0.03 -- how far apart, as a share of the map, marks still stand at one entrance
+    local ENTRANCE_SPREAD = 0.03 -- how far apart, as a share of the map, marks still stand at one entrance
 
----@return number count How many of the marks stand at the same entrance as the one at this index
-local function countNearby(marks, indexes, centerIndex)
-    local center, count = marks[centerIndex], 0
-    for _, index in ipairs(indexes) do
-        local mark = marks[index]
-        if math.abs(mark.x - center.x) <= ENTRANCE_SPREAD and math.abs(mark.y - center.y) <= ENTRANCE_SPREAD then
-            count = count + 1
+    ---@return number count How many of the marks stand at the same entrance as the one at this index
+    local function countNearby(marks, indexes, centerIndex)
+        local center, count = marks[centerIndex], 0
+        for _, index in ipairs(indexes) do
+            local mark = marks[index]
+            if math.abs(mark.x - center.x) <= ENTRANCE_SPREAD and math.abs(mark.y - center.y) <= ENTRANCE_SPREAD then
+                count = count + 1
+            end
         end
+        return count
     end
-    return count
-end
 
----Where a dungeon's mark stands: at the entrance most of its quests' marks share (the first on a tie), at their
----middle. A dungeon with two ways in (Uldaman's front door and its back door) puts its quests at both; the mark goes
----on one of them, never halfway between, out in the open.
----@return number x, number y
-local function getDungeonMarkPosition(marks, indexes)
-    local bestIndex, bestCount = indexes[1], 0
-    for _, index in ipairs(indexes) do
-        local count = countNearby(marks, indexes, index)
-        if count > bestCount then
-            bestIndex, bestCount = index, count
+    ---Where a dungeon's mark stands: at the entrance most of its quests' marks share (the first on a tie), at their
+    ---middle. A dungeon with two ways in (Uldaman's front door and its back door) puts its quests at both; the mark goes
+    ---on one of them, never halfway between, out in the open.
+    ---@return number x, number y
+    local function getDungeonMarkPosition(marks, indexes)
+        local bestIndex, bestCount = indexes[1], 0
+        for _, index in ipairs(indexes) do
+            local count = countNearby(marks, indexes, index)
+            if count > bestCount then
+                bestIndex, bestCount = index, count
+            end
         end
-    end
-    local best, x, y = marks[bestIndex], 0, 0
-    for _, index in ipairs(indexes) do
-        local mark = marks[index]
-        if math.abs(mark.x - best.x) <= ENTRANCE_SPREAD and math.abs(mark.y - best.y) <= ENTRANCE_SPREAD then
-            x, y = x + mark.x, y + mark.y
+        local best, x, y = marks[bestIndex], 0, 0
+        for _, index in ipairs(indexes) do
+            local mark = marks[index]
+            if math.abs(mark.x - best.x) <= ENTRANCE_SPREAD and math.abs(mark.y - best.y) <= ENTRANCE_SPREAD then
+                x, y = x + mark.x, y + mark.y
+            end
         end
+        return x / bestCount, y / bestCount
     end
-    return x / bestCount, y / bestCount
-end
 
----@return table mark A dungeon's one mark for its quests' marks (each noted in isMerged): at the entrance they
----share, counting the log's quests and those to pick up there
-local function makeDungeonMark(marks, group, dungeonId, isMerged)
-    local members, logQuests, logCount, giverCount, focused, isRaid = {}, {}, 0, 0, nil, false
-    for _, index in ipairs(group.indexes) do
-        local mark = marks[index]
-        isMerged[index] = true
-        members[#members + 1] = mark
-        if mark.kind == "giver" then
-            giverCount = giverCount + 1
-        elseif not logQuests[mark.questId] and not mark.isPreview then
-            logQuests[mark.questId] = true
-            logCount = logCount + 1
+    ---@return table mark A dungeon's one mark for its quests' marks (each noted in isMerged): at the entrance they
+    ---share, counting the log's quests and those to pick up there
+    local function makeDungeonMark(marks, group, dungeonId, isMerged)
+        local members, logQuests, logCount, giverCount, focused, isRaid = {}, {}, 0, 0, nil, false
+        for _, index in ipairs(group.indexes) do
+            local mark = marks[index]
+            isMerged[index] = true
+            members[#members + 1] = mark
+            if mark.kind == "giver" then
+                giverCount = giverCount + 1
+            elseif not logQuests[mark.questId] and not mark.isPreview then
+                logQuests[mark.questId] = true
+                logCount = logCount + 1
+            end
+            if mark.isFocused and not focused then
+                focused = mark
+            end
+            local groupInfo = mark.questId and ns.QuestState.getGroupInfo(mark.questId)
+            isRaid = isRaid or (groupInfo ~= nil and groupInfo.isRaid == true) -- the game tags raid quests
         end
-        if mark.isFocused and not focused then
-            focused = mark
-        end
-        local groupInfo = mark.questId and ns.QuestState.getGroupInfo(mark.questId)
-        isRaid = isRaid or (groupInfo ~= nil and groupInfo.isRaid == true) -- the game tags raid quests
+        table.sort(members, isMemberFirst)
+        local x, y = getDungeonMarkPosition(marks, group.indexes)
+        return {
+            kind = "dungeon",
+            dungeonId = dungeonId,
+            x = x,
+            y = y,
+            questId = focused and focused.questId or members[1].questId,
+            isFocused = focused ~= nil,
+            logCount = logCount,
+            giverCount = giverCount,
+            members = members,
+            isRaid = isRaid,
+            labels = focused and focused.labels or nil,
+            lines = { group.dungeon.name },
+        }
     end
-    table.sort(members, isMemberFirst)
-    local x, y = getDungeonMarkPosition(marks, group.indexes)
-    return {
-        kind = "dungeon",
-        dungeonId = dungeonId,
-        x = x,
-        y = y,
-        questId = focused and focused.questId or members[1].questId,
-        isFocused = focused ~= nil,
-        logCount = logCount,
-        giverCount = giverCount,
-        members = members,
-        isRaid = isRaid,
-        labels = focused and focused.labels or nil,
-        lines = { group.dungeon.name },
-    }
-end
 
-local function groupDungeonMarks(marks, mapId, spoilers)
-    local groups, order = groupByDungeon(marks, mapId, spoilers)
-    local isMerged = {}
-    local merged = {}
-    for _, dungeonId in ipairs(order) do
-        local group = groups[dungeonId]
-        if #group.indexes >= 2 then
-            merged[#merged + 1] = makeDungeonMark(marks, group, dungeonId, isMerged)
+    groupDungeonMarks = function(marks, mapId, spoilers)
+        local groups, order = groupByDungeon(marks, mapId, spoilers)
+        local isMerged = {}
+        local merged = {}
+        for _, dungeonId in ipairs(order) do
+            local group = groups[dungeonId]
+            if #group.indexes >= 2 then
+                merged[#merged + 1] = makeDungeonMark(marks, group, dungeonId, isMerged)
+            end
         end
-    end
-    if #merged == 0 then
-        return marks
-    end
-    local kept = {}
-    for index, mark in ipairs(marks) do
-        if not isMerged[index] then
-            kept[#kept + 1] = mark
+        if #merged == 0 then
+            return marks
         end
-    end
-    -- The dungeon's mark drawn last when it holds the quest in focus, as a focused mark is
-    for _, mark in ipairs(merged) do
-        if mark.isFocused then
-            kept[#kept + 1] = mark
-        else
-            table.insert(kept, 1, mark)
+        local kept = {}
+        for index, mark in ipairs(marks) do
+            if not isMerged[index] then
+                kept[#kept + 1] = mark
+            end
         end
+        -- The dungeon's mark drawn last when it holds the quest in focus, as a focused mark is
+        for _, mark in ipairs(merged) do
+            if mark.isFocused then
+                kept[#kept + 1] = mark
+            else
+                table.insert(kept, 1, mark)
+            end
+        end
+        return kept
     end
-    return kept
 end
 
 ---Everything to show on a map, in drawing order: quiet marks first, the quest in focus last. While something is held
@@ -2807,233 +2866,237 @@ function MapMarks.compose(mapId, isPeekIgnored)
     return composed
 end
 
--- A list's own number, the same while the list is the same table: what is made of a kept list of places (the kept
--- drawing's areas and spawn marks) is told apart by it at once, not by going over thousands of places
-local listNumbers, listNumberCount = setmetatable({}, { __mode = "k" }), 0
+do
+    -- A list's own number, the same while the list is the same table: what is made of a kept list of places (the kept
+    -- drawing's areas and spawn marks) is told apart by it at once, not by going over thousands of places
+    local listNumbers, listNumberCount = setmetatable({}, { __mode = "k" }), 0
 
----@return string key What a list of places holds, as one text: a kept list's own number with its length; a short
----list's places themselves (made anew at every asking, the same places give the same text)
-local function getPlaceListKey(places)
-    if #places <= 64 then
-        return getPlacesKey(places)
+    ---@return string key What a list of places holds, as one text: a kept list's own number with its length; a short
+    ---list's places themselves (made anew at every asking, the same places give the same text)
+    local function getPlaceListKey(places)
+        if #places <= 64 then
+            return getPlacesKey(places)
+        end
+        local number = listNumbers[places]
+        if not number then
+            listNumberCount = listNumberCount + 1
+            number = listNumberCount
+            listNumbers[places] = number
+        end
+        return "#" .. number .. ":" .. #places
     end
-    local number = listNumbers[places]
-    if not number then
-        listNumberCount = listNumberCount + 1
-        number = listNumberCount
-        listNumbers[places] = number
-    end
-    return "#" .. number .. ":" .. #places
-end
 
----@return table? dropZones, number? objectiveIndex The quest in focus with one item left that several creatures drop:
----the creatures' zones and that objective (each creature's spawns named in their notes), when who drops it may be told
-local function getDropObjective(entry, isFocused, spoilers, foundNote)
-    if not isFocused then
-        return nil, nil
+    ---@return table? dropZones, number? objectiveIndex The quest in focus with one item left that several creatures drop:
+    ---the creatures' zones and that objective (each creature's spawns named in their notes), when who drops it may be told
+    local function getDropObjective(entry, isFocused, spoilers, foundNote)
+        if not isFocused then
+            return nil, nil
+        end
+        local _, zones, index = MapMarks.getObjectiveShades(entry)
+        if spoilers and (foundNote or not isDropNamed(spoilers, entry.questId)) then
+            return nil, nil
+        end
+        return zones, index
     end
-    local _, zones, index = MapMarks.getObjectiveShades(entry)
-    if spoilers and (foundNote or not isDropNamed(spoilers, entry.questId)) then
-        return nil, nil
-    end
-    return zones, index
-end
 
----A list of places a feature shows (its spawns' icon and note), and what tells it apart, added to the feature being
----made ({ sources, keys, placeCount }); an empty list adds nothing.
-local function addSource(made, places, glyph, note)
-    if #places > 0 then
-        made.sources[#made.sources + 1] = { places = places, glyph = glyph, note = note }
-        made.keys[#made.keys + 1] = glyph .. (note or "") .. getPlaceListKey(places)
-        made.placeCount = made.placeCount + #places
-    end
-end
-
----Each creature that drops the objective's item, its places named with it (and its chance, where it may be told).
-local function addDropSources(made, dropZones, glyph, drops)
-    local isChanceShown = drops == nil or drops == "chances"
-    for _, zone in ipairs(dropZones) do
-        for _, source in ipairs(zone.sources) do
-            addSource(made, source.places, glyph, getSourceNote(source, isChanceShown))
+    ---A list of places a feature shows (its spawns' icon and note), and what tells it apart, added to the feature being
+    ---made ({ sources, keys, placeCount }); an empty list adds nothing.
+    local function addSource(made, places, glyph, note)
+        if #places > 0 then
+            made.sources[#made.sources + 1] = { places = places, glyph = glyph, note = note }
+            made.keys[#made.keys + 1] = glyph .. (note or "") .. getPlaceListKey(places)
+            made.placeCount = made.placeCount + #places
         end
     end
-end
 
----What one quest shows of its objectives' places, for the kept drawing: nil when it shows none (to hand in, held back,
----shown roughly: its marks say that).
-local function composeQuestFeature(entry, isFocused, number, spoilers)
-    if entry.isTurnIn or entry.eventText then
-        return nil
-    end
-    local questId = entry.questId
-    local choice = spoilers and getObjectivesChoice(spoilers, entry) or "exact"
-    if choice == "hidden" or choice == "rough" then
-        return nil
-    end
-    local foundNote = choice == "found" and ns.L("Found by you") or nil
-    local dropZones, sourceObjectiveIndex = getDropObjective(entry, isFocused, spoilers, foundNote)
-    local made, typeIndexes = { sources = {}, keys = {}, placeCount = 0 }, {}
-    for objectiveIndex, objective in ipairs(entry.objectives or NONE) do
-        typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
-        if not objective.isFinished then
-            local glyph = MapMarks.getObjectiveGlyph(objective)
-            if objectiveIndex == sourceObjectiveIndex then
-                addDropSources(made, dropZones, glyph, MapMarks.getDropsChoice(spoilers, questId))
-            elseif foundNote then
-                addSource(made, getFoundPlaces(spoilers, questId, objectiveIndex), glyph, foundNote)
-            else
-                addSource(
-                    made,
-                    MapMarks.getObjectivePlaces(questId, objective.type, typeIndexes[objective.type]),
-                    glyph,
-                    nil
-                )
+    ---Each creature that drops the objective's item, its places named with it (and its chance, where it may be told).
+    local function addDropSources(made, dropZones, glyph, drops)
+        local isChanceShown = drops == nil or drops == "chances"
+        for _, zone in ipairs(dropZones) do
+            for _, source in ipairs(zone.sources) do
+                addSource(made, source.places, glyph, getSourceNote(source, isChanceShown))
             end
         end
     end
-    -- (a quest out of focus with one spawn in all: its mark stands on it, and says it)
-    if #made.sources == 0 or (not isFocused and made.placeCount < 2) then
-        return nil
-    end
-    return {
-        key = "quest:" .. questId,
-        questId = questId,
-        color = MapMarks.getQuestColor(number, questId),
-        isFocused = isFocused,
-        -- (where its creatures walk only with its objectives shown exactly: Spoilers)
-        hasNoPatrols = spoilers ~= nil and spoilers.get("objectives", questId) ~= "exact",
-        sources = made.sources,
-        contentKey = table.concat(made.keys, "|"),
-    }
-end
 
----@return boolean hasHinted One of the places is kept back to a hint (Spoilers.isPickupPlaceFogged)
-local function hasHintedPlace(spoilers, questId, places)
-    for _, place in ipairs(places or NONE) do
-        if spoilers.isPickupPlaceFogged(questId, place) then
-            return true
+    ---What one quest shows of its objectives' places, for the kept drawing: nil when it shows none (to hand in, held back,
+    ---shown roughly: its marks say that).
+    local function composeQuestFeature(entry, isFocused, number, spoilers)
+        if entry.isTurnIn or entry.eventText then
+            return nil
         end
-    end
-    return false
-end
-
----@return number? itemId The item creatures drop that starts the quest selected to pick up, when the kept drawing
----shows where they are (as it shows a tracked quest's): the quests to pick up are on the map, and the Spoilers
----choice names what drops it. nil otherwise: the marks' own drawing then shows what it may.
----Only the quest selected (clicked), not one merely pointed at in the list: every quest the kept drawing gains or
----loses has it sort all the quests' spawn marks again, which a pointer moving down the list would do at each row.
-function MapMarks.getKeptPickUpItemId(questId, spoilers)
-    if not questId or not ns.MapMarksWorld.isOn() then
-        return nil
-    end
-    if questId ~= (ns.Log.getSelectedAvailableQuestId and ns.Log.getSelectedAvailableQuestId()) then
-        return nil
-    end
-    if not ns.Availability.isReady() or not ns.Availability.isShownOnMap() then
-        return nil
-    end
-    if spoilers and (spoilers.get("pickup") == "none" or not isDropNamed(spoilers, questId)) then
-        return nil
-    end
-    local source = ns.Location.getStartItemSource(questId)
-    if not source or source.isWorldDrop then
-        return nil
-    end
-    -- The kept drawing shows every creature's spawns and areas: none of it where a spawn is kept back to a hint
-    -- (Spoilers, pickup "Hints"), or the quest picked in the list would be given away on the map
-    if spoilers and hasHintedPlace(spoilers, questId, source.places) then
-        return nil
-    end
-    return source.itemId
-end
-
----The quest selected to pick up, where it starts from an item creatures drop: each creature's spawns, named with
----its chance in their notes, as the kept drawing's feature. The same areas and spawn marks as a tracked quest's
----(the player's own look for them), in place of the marks' own older drawing of them.
----@return table? feature
-local function composePickUpFeature(spoilers)
-    local questId = ns.Log.getHighlightedAvailableQuestId()
-    local itemId = MapMarks.getKeptPickUpItemId(questId, spoilers)
-    if not itemId then
-        return nil
-    end
-    local drops = MapMarks.getDropsChoice(spoilers, questId)
-    local isChanceShown = drops == nil or drops == "chances"
-    local sources, keys = {}, {}
-    for _, zone in ipairs(ns.Drops.getZones(itemId)) do
-        for _, source in ipairs(zone.sources) do
-            if #source.places > 0 then
-                local note = getSourceNote(source, isChanceShown)
-                sources[#sources + 1] = { places = source.places, glyph = "loot", note = note }
-                keys[#keys + 1] = "loot" .. note .. getPlaceListKey(source.places)
+        local questId = entry.questId
+        local choice = spoilers and getObjectivesChoice(spoilers, entry) or "exact"
+        if choice == "hidden" or choice == "rough" then
+            return nil
+        end
+        local foundNote = choice == "found" and ns.L("Found by you") or nil
+        local dropZones, sourceObjectiveIndex = getDropObjective(entry, isFocused, spoilers, foundNote)
+        local made, typeIndexes = { sources = {}, keys = {}, placeCount = 0 }, {}
+        for objectiveIndex, objective in ipairs(entry.objectives or NONE) do
+            typeIndexes[objective.type] = (typeIndexes[objective.type] or 0) + 1
+            if not objective.isFinished then
+                local glyph = MapMarks.getObjectiveGlyph(objective)
+                if objectiveIndex == sourceObjectiveIndex then
+                    addDropSources(made, dropZones, glyph, MapMarks.getDropsChoice(spoilers, questId))
+                elseif foundNote then
+                    addSource(made, getFoundPlaces(spoilers, questId, objectiveIndex), glyph, foundNote)
+                else
+                    addSource(
+                        made,
+                        MapMarks.getObjectivePlaces(questId, objective.type, typeIndexes[objective.type]),
+                        glyph,
+                        nil
+                    )
+                end
             end
         end
-    end
-    if #sources == 0 then
-        return nil
-    end
-    return {
-        key = "pickup:" .. questId,
-        steadyKey = false, -- (shown only while selected: its marks are the overlay's, not sorted with the quests')
-        questId = questId,
-        color = MapMarks.getQuestColor(nil, questId),
-        isFocused = true,
-        hasNoPatrols = true, -- (a quest not taken yet: its objectives' creatures' walks are not what it asks of you)
-        sources = sources,
-        contentKey = table.concat(keys, "|"),
-    }
-end
-
----What the kept drawing (MapMarks\World) shows for the quests: each quest's objectives' places as they are in the
----world, on no map yet, with its colour and whether it is in focus. The same quests, by the same rules, as the
----marks' (MapMarks.compose): tracked, or ready to hand in, or selected; what the player chose to see (Spoilers).
----@param isPeekIgnored boolean? (as for MapMarks.compose)
----@return table[] features In the quests' own order, whatever is in focus: { key, questId, color, isFocused,
----hasNoPatrols, sources = { { places, glyph, note } }, contentKey }
-function MapMarks.composeFeatures(isPeekIgnored)
-    local spoilers = MapMarks.getSpoilers(isPeekIgnored)
-    local features = {}
-    local player = ns.Model.getPlayer()
-    local focusedQuestId = MapMarks.getFocusedQuestId()
-    local numbers = ns.QuestState.getWatchNumbers()
-    local questIds = ns.QuestState.getShownOnMapQuestIds()
-    if ns.QuestState.isShownOnMapForFocusOnly(focusedQuestId) then
-        questIds[#questIds + 1] = focusedQuestId
-    end
-    -- (the quest in focus shown only because it is: one not tracked, pointed at in the list)
-    local isShownForFocusOnly = false
-    if ns.QuestState.isShownOnMapForFocusOnly(focusedQuestId) then
-        isShownForFocusOnly = true
-    end
-    for _, questId in ipairs(questIds) do
-        local isFocused = questId == focusedQuestId
-        local entry = ns.Model.composeEntry(questId, player)
-        local feature = composeQuestFeature(entry, isFocused, numbers[questId], spoilers)
-        if feature then
-            -- What it shows out of focus (steadyKey): the quest in focus may show other places than it does out of
-            -- focus (each creature that drops its item), or show at all only while in focus. The kept drawing sorts
-            -- every quest's spawn marks together by what the quests show out of focus, so a quest merely pointed
-            -- at in the list does not have all of them sorted and laid out again (they blinked, every quest's).
-            if not isFocused then
-                feature.steadyKey = feature.contentKey
-            elseif isShownForFocusOnly then
-                feature.steadyKey = false
-            else
-                local plain = composeQuestFeature(entry, false, numbers[questId], spoilers)
-                feature.steadyKey = plain and plain.contentKey or false
-            end
-            features[#features + 1] = feature
+        -- (a quest out of focus with one spawn in all: its mark stands on it, and says it)
+        if #made.sources == 0 or (not isFocused and made.placeCount < 2) then
+            return nil
         end
+        return {
+            key = "quest:" .. questId,
+            questId = questId,
+            color = MapMarks.getQuestColor(number, questId),
+            isFocused = isFocused,
+            -- (where its creatures walk only with its objectives shown exactly: Spoilers)
+            hasNoPatrols = spoilers ~= nil and spoilers.get("objectives", questId) ~= "exact",
+            hasDropSplit = sourceObjectiveIndex ~= nil,
+            placeCount = made.placeCount,
+            sources = made.sources,
+            contentKey = table.concat(made.keys, "|"),
+        }
     end
-    -- (and where the quest selected to pick up starts, when creatures drop what starts it)
-    local pickUp = composePickUpFeature(spoilers)
-    if pickUp then
-        features[#features + 1] = pickUp
+
+    ---@return boolean hasHinted One of the places is kept back to a hint (Spoilers.isPickupPlaceFogged)
+    local function hasHintedPlace(spoilers, questId, places)
+        for _, place in ipairs(places or NONE) do
+            if spoilers.isPickupPlaceFogged(questId, place) then
+                return true
+            end
+        end
+        return false
     end
-    table.sort(features, function(first, second)
-        return first.questId < second.questId
-    end)
-    return features
+
+    ---@return number? itemId The item creatures drop that starts the quest selected to pick up, when the kept drawing
+    ---shows where they are (as it shows a tracked quest's): the quests to pick up are on the map, and the Spoilers
+    ---choice names what drops it. nil otherwise: the marks' own drawing then shows what it may.
+    ---Only the quest selected (clicked), not one merely pointed at in the list: every quest the kept drawing gains or
+    ---loses has it sort all the quests' spawn marks again, which a pointer moving down the list would do at each row.
+    function MapMarks.getKeptPickUpItemId(questId, spoilers)
+        if not questId or not ns.MapMarksWorld.isOn() then
+            return nil
+        end
+        if questId ~= (ns.Log.getSelectedAvailableQuestId and ns.Log.getSelectedAvailableQuestId()) then
+            return nil
+        end
+        if not ns.Availability.isReady() or not ns.Availability.isShownOnMap() then
+            return nil
+        end
+        if spoilers and (spoilers.get("pickup") == "none" or not isDropNamed(spoilers, questId)) then
+            return nil
+        end
+        local source = ns.Location.getStartItemSource(questId)
+        if not source or source.isWorldDrop then
+            return nil
+        end
+        -- The kept drawing shows every creature's spawns and areas: none of it where a spawn is kept back to a hint
+        -- (Spoilers, pickup "Hints"), or the quest picked in the list would be given away on the map
+        if spoilers and hasHintedPlace(spoilers, questId, source.places) then
+            return nil
+        end
+        return source.itemId
+    end
+
+    ---The quest selected to pick up, where it starts from an item creatures drop: each creature's spawns, named with
+    ---its chance in their notes, as the kept drawing's feature. The same areas and spawn marks as a tracked quest's
+    ---(the player's own look for them), in place of the marks' own older drawing of them.
+    ---@return table? feature
+    local function composePickUpFeature(spoilers)
+        local questId = ns.Log.getHighlightedAvailableQuestId()
+        local itemId = MapMarks.getKeptPickUpItemId(questId, spoilers)
+        if not itemId then
+            return nil
+        end
+        local drops = MapMarks.getDropsChoice(spoilers, questId)
+        local isChanceShown = drops == nil or drops == "chances"
+        local sources, keys = {}, {}
+        for _, zone in ipairs(ns.Drops.getZones(itemId)) do
+            for _, source in ipairs(zone.sources) do
+                if #source.places > 0 then
+                    local note = getSourceNote(source, isChanceShown)
+                    sources[#sources + 1] = { places = source.places, glyph = "loot", note = note }
+                    keys[#keys + 1] = "loot" .. note .. getPlaceListKey(source.places)
+                end
+            end
+        end
+        if #sources == 0 then
+            return nil
+        end
+        return {
+            key = "pickup:" .. questId,
+            steadyKey = false, -- (shown only while selected: its marks are the overlay's, not sorted with the quests')
+            questId = questId,
+            color = MapMarks.getQuestColor(nil, questId),
+            isFocused = true,
+            hasNoPatrols = true, -- (a quest not taken yet: its objectives' creatures' walks are not what it asks of you)
+            sources = sources,
+            contentKey = table.concat(keys, "|"),
+        }
+    end
+
+    ---What the kept drawing (MapMarks\World) shows for the quests: each quest's objectives' places as they are in the
+    ---world, on no map yet, with its colour and whether it is in focus. The same quests, by the same rules, as the
+    ---marks' (MapMarks.compose): tracked, or ready to hand in, or selected; what the player chose to see (Spoilers).
+    ---@param isPeekIgnored boolean? (as for MapMarks.compose)
+    ---@return table[] features In the quests' own order, whatever is in focus: { key, questId, color, isFocused,
+    ---hasNoPatrols, sources = { { places, glyph, note } }, contentKey }
+    function MapMarks.composeFeatures(isPeekIgnored)
+        local spoilers = MapMarks.getSpoilers(isPeekIgnored)
+        local features = {}
+        local player = ns.Model.getPlayer()
+        local focusedQuestId = MapMarks.getFocusedQuestId()
+        local numbers = ns.QuestState.getWatchNumbers()
+        local questIds = ns.QuestState.getShownOnMapQuestIds()
+        -- (the quest in focus shown only because it is: one not tracked, pointed at in the list)
+        local isShownForFocusOnly = ns.QuestState.isShownOnMapForFocusOnly(focusedQuestId) == true
+        if isShownForFocusOnly then
+            questIds[#questIds + 1] = focusedQuestId
+        end
+        for _, questId in ipairs(questIds) do
+            local isFocused = questId == focusedQuestId
+            local entry = ns.Model.composeEntry(questId, player)
+            local feature = composeQuestFeature(entry, isFocused, numbers[questId], spoilers)
+            if feature then
+                -- What it shows out of focus (steadyKey): the quest in focus may show other places than it does out of
+                -- focus (each creature that drops its item), or show at all only while in focus. The kept drawing sorts
+                -- every quest's spawn marks together by what the quests show out of focus, so a quest merely pointed
+                -- at in the list does not have all of them sorted and laid out again (they blinked, every quest's).
+                if not isFocused then
+                    feature.steadyKey = feature.contentKey
+                elseif isShownForFocusOnly then
+                    feature.steadyKey = false
+                elseif not feature.hasDropSplit then
+                    -- Without a per-creature drop split, out-of-focus produces the identical contentKey whenever placeCount >= 2
+                    feature.steadyKey = feature.placeCount >= 2 and feature.contentKey or false
+                else
+                    local plain = composeQuestFeature(entry, false, numbers[questId], spoilers)
+                    feature.steadyKey = plain and plain.contentKey or false
+                end
+                features[#features + 1] = feature
+            end
+        end
+        -- (and where the quest selected to pick up starts, when creatures drop what starts it)
+        local pickUp = composePickUpFeature(spoilers)
+        if pickUp then
+            features[#features + 1] = pickUp
+        end
+        table.sort(features, function(first, second)
+            return first.questId < second.questId
+        end)
+        return features
+    end
 end
 
 -- Shared with the other parts of the window

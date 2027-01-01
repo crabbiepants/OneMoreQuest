@@ -197,6 +197,27 @@ local function readLineCount(line, text)
     return { fulfilled = fulfilled, required = required, isDone = fulfilled >= required }
 end
 
+local cachedReadyRaw, cachedReadyNorm
+local cachedNotOnRaw, cachedNotOnNorm
+
+local function getNormalizedReadyWords()
+    local raw = QUEST_PROGRESS_TOOLTIP_QUEST_READY_FOR_TURN_IN
+    if raw ~= cachedReadyRaw then
+        cachedReadyRaw = raw
+        cachedReadyNorm = (type(raw) == "string" and raw ~= "") and normalize(raw) or false
+    end
+    return cachedReadyNorm or nil
+end
+
+local function getNormalizedNotOnQuestWords()
+    local raw = QUEST_PROGRESS_TOOLTIP_NOT_ON_QUEST
+    if raw ~= cachedNotOnRaw then
+        cachedNotOnRaw = raw
+        cachedNotOnNorm = (type(raw) == "string" and raw ~= "") and normalize(raw) or false
+    end
+    return cachedNotOnNorm or nil
+end
+
 ---@return boolean isWholeQuestRow The row speaks of the member's whole quest, done: the game's "ready for turn-in"
 ---words, or a row it marks completed that carries no count. Once a member has done every objective, the game gives
 ---this one row in place of the objectives' own, so none of them has a count to read. An objective's own row, done,
@@ -208,15 +229,15 @@ local function isWholeQuestRow(line, text)
     if line.completed == true then
         return true
     end
-    local readyWords = QUEST_PROGRESS_TOOLTIP_QUEST_READY_FOR_TURN_IN
-    return type(readyWords) == "string" and readyWords ~= "" and text:find(normalize(readyWords), 1, true) ~= nil
+    local readyNorm = getNormalizedReadyWords()
+    return readyNorm ~= nil and text:find(readyNorm, 1, true) ~= nil
 end
 
 ---Reads one of a member's rows: an objective's count, matched by its words, or the word that the whole quest is done.
-local function readMemberRow(member, line, text, objectives)
+local function readMemberRow(member, line, text, normalizedLabels)
     local isObjectiveRow = false
-    for index, objective in ipairs(objectives) do
-        if text:find(normalize(objective.label), 1, true) then
+    for index = 1, #normalizedLabels do
+        if text:find(normalizedLabels[index], 1, true) then
             member.counts[index] = readLineCount(line, text)
             isObjectiveRow = true
         end
@@ -296,18 +317,13 @@ end
 
 ---@return boolean isNotOnQuestRow The game's word, under a member's name, that they do not have the quest
 local function isNotOnQuestRow(text)
-    local words = QUEST_PROGRESS_TOOLTIP_NOT_ON_QUEST
-    return type(words) == "string" and words ~= "" and text:find(normalize(words), 1, true) ~= nil
+    local wordsNorm = getNormalizedNotOnQuestWords()
+    return wordsNorm ~= nil and text:find(wordsNorm, 1, true) ~= nil
 end
 
 ---Marks the members the game lists progress for (hasProgressRow): a row under their name that is not its "Not on
 ---quest". C_QuestLog.IsUnitOnQuest says no for some members the game lists so.
-local function markListedMembers(questId, members)
-    local lines = readPartyProgressLines(questId)
-    if #lines == 0 then
-        return
-    end
-    local lookup = makeLookup(members)
+local function markListedMembers(lines, lookup)
     local current
     for _, line in ipairs(lines) do
         local isRow, text
@@ -318,34 +334,49 @@ local function markListedMembers(questId, members)
     end
 end
 
----@return { unit: string, name: string, fullName: string, initials: string, isOnQuest: boolean, sharedQuest: table?, status: table }[] members
----Empty when solo; sharedQuest holds the counts the member's addon sent (Comms.getRemoteQuest), status what they
----are to the quest (Party.getStatus). A member is on the quest when the game's check says so, when their addon sent
----it, or when the game lists their progress on it.
-function Party.getMembers(questId)
+local function resolveMembers(questId)
     local members = readUnitMembers(questId)
     if #members == 0 then
-        return members
+        return members, nil, nil
     end
-    markListedMembers(questId, members)
+    local lines = readPartyProgressLines(questId)
+    local lookup
+    if #lines > 0 then
+        lookup = makeLookup(members)
+        markListedMembers(lines, lookup)
+    end
     for _, member in ipairs(members) do
         if member.hasProgressRow and not member.isOnQuest then
             member.isOnQuest = true
             member.status = Party.getStatus(member, questId)
         end
     end
-    return members
+    return members, lines, lookup
+end
+
+---@return { unit: string, name: string, fullName: string, initials: string, isOnQuest: boolean, sharedQuest: table?, status: table }[] members
+---Empty when solo; sharedQuest holds the counts the member's addon sent (Comms.getRemoteQuest), status what they
+---are to the quest (Party.getStatus). A member is on the quest when the game's check says so, when their addon sent
+---it, or when the game lists their progress on it.
+function Party.getMembers(questId)
+    return (resolveMembers(questId))
 end
 
 ---Reads the game's lines into the members' counts: a member's row, then their objectives, matched by words.
-local function readGameCounts(questId, objectives, members)
-    local lookup = makeLookup(members)
+local function readGameCounts(lines, lookup, objectives, members)
+    if not lines or #lines == 0 then
+        return
+    end
+    local normalizedLabels = {}
+    for index = 1, #objectives do
+        normalizedLabels[index] = normalize(objectives[index].label)
+    end
     local current
-    for _, line in ipairs(readPartyProgressLines(questId)) do
+    for _, line in ipairs(lines) do
         local isRow, text
         current, isRow, text = readRowOwner(line, lookup, current)
         if isRow then
-            readMemberRow(current, line, text, objectives)
+            readMemberRow(current, line, text, normalizedLabels)
         end
     end
     markFinishedMembers(members, objectives)
@@ -392,13 +423,13 @@ end
 ---@return { name: string, unit: string, classFile: string?, isOnQuest: boolean, counts: ({ fulfilled: number, required: number, isDone: boolean }|false)[], share: number?, objectives: table[] }[] members
 ---share is how much of the quest they have done, 0 to 1, nil when it cannot be told
 function Party.getProgress(questId, objectives, hasEvent)
-    local members = Party.getMembers(questId)
+    local members, lines, lookup = resolveMembers(questId)
     if #members == 0 then
         return members
     end
     hasEvent = hasEvent or isAwaited(questId, objectives)
     prepareMembers(members, objectives)
-    readGameCounts(questId, objectives, members)
+    readGameCounts(lines, lookup, objectives, members)
     local isAnyUnknown = applySharedCounts(members, objectives)
     if isAnyUnknown and ns.Comms then
         ns.Comms.askStatus(questId) -- their OneMoreQuest can say whether they did it already, or could take it
@@ -594,7 +625,15 @@ ns.registerModule({
         GROUP_ROSTER_UPDATE = function()
             local parts = {}
             for _, unit in ipairs(Party.getUnits()) do
-                parts[#parts + 1] = tostring(UnitGUID and UnitGUID(unit) or UnitName and UnitName(unit))
+                local guid = UnitGUID and UnitGUID(unit)
+                if guid and isSecret(guid) then
+                    guid = nil
+                end
+                local name = not guid and UnitName and UnitName(unit)
+                if name and isSecret(name) then
+                    name = nil
+                end
+                parts[#parts + 1] = tostring(guid or name or unit)
                     .. (UnitIsConnected and not UnitIsConnected(unit) and "-" or "+")
             end
             local roster = table.concat(parts, ",")

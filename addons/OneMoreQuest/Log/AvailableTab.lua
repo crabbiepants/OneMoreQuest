@@ -42,14 +42,15 @@ local function addLogFullBanner(y)
         ns.L("Your quest log is full (%d/%d)", count, max),
         14,
         y + 5,
-        { font = "GameFontNormal", color = LOG_FULL_COLOR, width = width - 28, isSingleLine = true }
+        { font = "GameFontNormal", color = LOG_FULL_COLOR, width = width - 28, isSingleLine = true, noMeasure = true }
     )
-    State.list:addText(
-        ns.L("Drop one to pick these up"),
-        14,
-        y + 21,
-        { font = "GameFontHighlightSmall", color = COLORS.white, width = width - 28, isSingleLine = true }
-    )
+    State.list:addText(ns.L("Drop one to pick these up"), 14, y + 21, {
+        font = "GameFontHighlightSmall",
+        color = COLORS.white,
+        width = width - 28,
+        isSingleLine = true,
+        noMeasure = true,
+    })
     State.list:addButton(4, y, width - 8, LOG_FULL_HEIGHT, Log.showDropSuggestions, false).isLogFullBanner = true
     return y + LOG_FULL_HEIGHT + 6
 end
@@ -225,6 +226,7 @@ local function drawZonePicker(playerZoneId)
                 color = isCurrent and COLORS.gold or COLORS.white,
                 width = width - 60,
                 isSingleLine = true,
+                noMeasure = true,
             })
             State.list:addText(zone.count, width - 40, y + 6, {
                 font = "GameFontHighlightSmall",
@@ -232,6 +234,7 @@ local function drawZonePicker(playerZoneId)
                 width = 30,
                 justify = "RIGHT",
                 isSingleLine = true,
+                noMeasure = true,
             })
             State.list:addButton(2, y, width - 4, 24, pickZone, zone.zoneId)
             y = y + 24

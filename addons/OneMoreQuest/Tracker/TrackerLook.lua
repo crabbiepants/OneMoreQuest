@@ -76,7 +76,7 @@ local ROLES = {
 
 local fonts = {} -- [role] = the tracker's font object
 local sizes = {} -- [role] = its size, after the settings
-local appliedKey -- what the font objects were last set from
+local appliedFont, appliedOutline, appliedShadow, appliedTitleSize, appliedTextSize, appliedLanguage -- what the font objects were last set from
 
 local function getSharedMedia()
     return LibStub and LibStub("LibSharedMedia-3.0", true) or nil
@@ -125,27 +125,32 @@ function TrackerLook.getFontChoices()
     return choices
 end
 
-local function getKey()
-    local settings = ns.settings
-    return table.concat({
-        tostring(settings.trackerFont),
-        tostring(settings.trackerOutline),
-        tostring(settings.trackerShadow),
-        tostring(settings.trackerTitleSize),
-        tostring(settings.trackerTextSize),
-        ns.Locale and ns.Locale.getLanguage() or "",
-    }, ":")
-end
-
 ---Sets the tracker's font objects from the settings, when they changed since the last time.
 function TrackerLook.apply()
-    local key = getKey()
-    if key == appliedKey or not CreateFont then
+    if not CreateFont then
         return
     end
-    appliedKey = key
     local settings = ns.settings
-    local chosenFile = getFontFile(settings.trackerFont)
+    local fontSetting = settings.trackerFont
+    local outlineSetting = settings.trackerOutline
+    local shadowSetting = settings.trackerShadow
+    local titleSizeSetting = settings.trackerTitleSize
+    local textSizeSetting = settings.trackerTextSize
+    local language = ns.Locale and ns.Locale.getLanguage() or ""
+    if
+        appliedLanguage ~= nil
+        and fontSetting == appliedFont
+        and outlineSetting == appliedOutline
+        and shadowSetting == appliedShadow
+        and titleSizeSetting == appliedTitleSize
+        and textSizeSetting == appliedTextSize
+        and language == appliedLanguage
+    then
+        return
+    end
+    appliedFont, appliedOutline, appliedShadow = fontSetting, outlineSetting, shadowSetting
+    appliedTitleSize, appliedTextSize, appliedLanguage = titleSizeSetting, textSizeSetting, language
+    local chosenFile = getFontFile(fontSetting)
     -- In Czech a font without the Czech letters is drawn in its look-alike, as everywhere else in the addon
     if chosenFile and ns.Widgets.getLookAlike then
         chosenFile = ns.Widgets.getLookAlike(chosenFile) or chosenFile
@@ -205,5 +210,5 @@ end
 
 ---Forgets what the font objects were set from, so the next drawing sets them again (the game's fonts changed).
 function TrackerLook.reset()
-    appliedKey = nil
+    appliedLanguage = nil
 end

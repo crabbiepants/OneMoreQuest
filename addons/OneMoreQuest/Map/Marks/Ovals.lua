@@ -21,12 +21,12 @@ local SOFT_FILL_SHARE = 0.7 -- and of the fill's
 local SOFT_LONE_EDGE_SHARE = 0.4 -- (the outline's, for a patch that stands alone)
 -- The rings: each a share of its picture's width thick (the first a 512 pixel picture, for an oval large on screen)
 local OVAL_RINGS = {
-    { MEDIA .. "AreaEdge1", 2 / 512 },
-    { MEDIA .. "AreaEdge2", 2 / 256 },
-    { MEDIA .. "AreaEdge3", 4 / 256 },
-    { MEDIA .. "AreaEdge4", 8 / 256 },
-    { MEDIA .. "AreaEdge5", 16 / 256 },
-    { MEDIA .. "AreaEdge6", 32 / 256 },
+    { MEDIA .. "AreaEdge1", 2 / 512, math.log(2 / 512) },
+    { MEDIA .. "AreaEdge2", 2 / 256, math.log(2 / 256) },
+    { MEDIA .. "AreaEdge3", 4 / 256, math.log(4 / 256) },
+    { MEDIA .. "AreaEdge4", 8 / 256, math.log(8 / 256) },
+    { MEDIA .. "AreaEdge5", 16 / 256, math.log(16 / 256) },
+    { MEDIA .. "AreaEdge6", 32 / 256, math.log(32 / 256) },
 }
 Ovals.MAX_STRETCH = 2.5 -- an oval longer than this many times its width is two ovals
 Ovals.MIN_COVER = 0.3 -- so is one whose spawns cover less than this share of it (a ring of camps, a bend)
@@ -34,21 +34,24 @@ Ovals.MAX_REACH = 0.16 -- and one longer than this share of its zone's width, ea
 Ovals.MAX_SPLITS = 3 -- a group of spawns is halved at most this many times over (eight ovals)
 Ovals.PADDING = 0.4 -- an oval reaches this share of an area's reach past its outermost spawns: room for their marks
 
+local function comparePoints(first, second)
+    if first[1] ~= second[1] then
+        return first[1] < second[1]
+    end
+    return first[2] < second[2]
+end
+
+local function turn(origin, first, second)
+    return (first[1] - origin[1]) * (second[2] - origin[2]) - (first[2] - origin[2]) * (second[1] - origin[1])
+end
+
 ---The points on the outside of a group (its hull), going round: an oval that holds these holds them all.
 local function getHull(points)
     local sorted = {}
     for index = 1, #points do
         sorted[index] = points[index]
     end
-    table.sort(sorted, function(first, second)
-        if first[1] ~= second[1] then
-            return first[1] < second[1]
-        end
-        return first[2] < second[2]
-    end)
-    local function turn(origin, first, second)
-        return (first[1] - origin[1]) * (second[2] - origin[2]) - (first[2] - origin[2]) * (second[1] - origin[1])
-    end
+    table.sort(sorted, comparePoints)
     local hull = {}
     for index = 1, #sorted do
         while #hull >= 2 and turn(hull[#hull - 1], hull[#hull], sorted[index]) <= 0 do
@@ -161,12 +164,16 @@ local function fitOval(points, reach)
     local least = reach * 0.1
     along, across = math.max(along, least), math.max(across, least)
     -- (grown until the farthest point is in: the fitting stops a little short of it)
-    local grow = 1
+    local growSq = 1
     for index = 1, count do
         local dx, dy = points[index][1] - meanX, points[index][2] - meanY
         local a, b = (dx * ux + dy * uy) / along, (dy * ux - dx * uy) / across
-        grow = math.max(grow, math.sqrt(a * a + b * b))
+        local distSq = a * a + b * b
+        if distSq > growSq then
+            growSq = distSq
+        end
     end
+    local grow = math.sqrt(growSq)
     local padding = reach * Ovals.PADDING
     return {
         x = meanX,
@@ -279,9 +286,9 @@ end
 ---@return string picture The ring whose thickness, on an oval so many pixels across on screen (both its half widths
 ---together), comes nearest an edge of so many pixels
 function Ovals.getRing(acrossPixels, edgePixels)
-    local wanted, best, bestGap = edgePixels / math.max(acrossPixels, 1), 1, math.huge
-    for ringIndex, ring in ipairs(OVAL_RINGS) do
-        local gap = math.abs(math.log(ring[2] / wanted))
+    local logWanted, best, bestGap = math.log(edgePixels / math.max(acrossPixels, 1)), 1, math.huge
+    for ringIndex = 1, #OVAL_RINGS do
+        local gap = math.abs(OVAL_RINGS[ringIndex][3] - logWanted)
         if gap < bestGap then
             best, bestGap = ringIndex, gap
         end

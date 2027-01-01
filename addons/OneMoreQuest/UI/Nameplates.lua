@@ -141,8 +141,14 @@ end
 ---@return NameplateWant[]? wants What this unit's plate shows: nil while the plates are off, the unit is not a creature
 ---a quest wants (or is dead), or the player's choice of plates leaves this one out
 local function getShownWants(unit)
-    if not ns.settings.shouldShowNameplateIcons or not UnitGUID or (UnitIsDead and UnitIsDead(unit)) then
+    if not ns.settings.shouldShowNameplateIcons or not UnitGUID then
         return nil
+    end
+    if UnitIsDead then
+        local isDead = UnitIsDead(unit)
+        if isDead and not (issecretvalue and issecretvalue(isDead)) then
+            return nil
+        end
     end
     if not isPlateChosen(unit) then
         return nil
@@ -150,16 +156,29 @@ local function getShownWants(unit)
     return Nameplates.getWants(ns.UnitTooltip.getNpcId(UnitGUID(unit)))
 end
 
----Draws a plate again on the next frame. A plate just given its unit is laid out by the game in the same moment (its
+---Draws plates again on the next frame. A plate just given its unit is laid out by the game in the same moment (its
 ---bar sized, its level and its elite or rare ornament shown), in an order no addon has a say in: it is drawn at once,
----by what is there, and once more when everything is.
+---by what is there, and once more when everything is. Queued in one shared timer so bursts allocate no closures.
+local pendingUnits = {}
+local isFlushQueued = false
+
+local function flushPendingUnits()
+    isFlushQueued = false
+    for unit in pairs(pendingUnits) do
+        pendingUnits[unit] = nil
+        Nameplates.update(unit)
+    end
+end
+
 local function drawLater(unit)
     if not (C_Timer and C_Timer.After) then
         return
     end
-    C_Timer.After(0, function()
-        Nameplates.update(unit)
-    end)
+    pendingUnits[unit] = true
+    if not isFlushQueued then
+        isFlushQueued = true
+        C_Timer.After(0, flushPendingUnits)
+    end
 end
 
 ---Shows or hides one unit's plate's parts.
@@ -226,7 +245,7 @@ local function watchMouseLeaving()
 end
 
 local function handleMouseover()
-    if ns.settings.nameplateScope == "mouse" then
+    if ns.settings.shouldShowNameplateIcons and ns.settings.nameplateScope == "mouse" then
         Nameplates.redraw()
         watchMouseLeaving()
     end
@@ -235,12 +254,13 @@ end
 ---A fight began or ended: plates without details in a fight change.
 local function setFighting(isNow)
     isFighting = isNow
-    if not ns.settings.shouldShowNameplateDetailsInFight then
+    if ns.settings.shouldShowNameplateIcons and not ns.settings.shouldShowNameplateDetailsInFight then
         Nameplates.redraw()
     end
 end
 
 local function handleRemoved(unit)
+    pendingUnits[unit] = nil
     local plate = getPlate(unit)
     if plate then
         ns.NameplateParts.hide(plate)
@@ -251,18 +271,29 @@ ns.registerModule({
     name = "Nameplates",
     events = {
         NAME_PLATE_UNIT_ADDED = function(unit)
-            Nameplates.update(unit, true)
+            if ns.settings.shouldShowNameplateIcons then
+                Nameplates.update(unit, true)
+            end
         end,
         NAME_PLATE_UNIT_REMOVED = handleRemoved,
         -- (an elite's ornament or a raid mark shown or taken off: the parts make way, or close the gap)
         UNIT_CLASSIFICATION_CHANGED = function(unit)
-            if type(unit) == "string" and unit:find("^nameplate") then
+            if ns.settings.shouldShowNameplateIcons and type(unit) == "string" and unit:find("^nameplate") then
                 Nameplates.update(unit)
             end
         end,
-        RAID_TARGET_UPDATE = Nameplates.redraw,
-        -- Your target's plate names what each line is, and may be the only one shown
-        PLAYER_TARGET_CHANGED = Nameplates.redraw,
+        RAID_TARGET_UPDATE = function()
+            if ns.settings.shouldShowNameplateIcons then
+                Nameplates.redraw()
+            end
+        end,
+        -- Only redraw on target change when scope filters by target/mouse
+        PLAYER_TARGET_CHANGED = function()
+            local scope = ns.settings.nameplateScope
+            if ns.settings.shouldShowNameplateIcons and (scope == "target" or scope == "mouse") then
+                Nameplates.redraw()
+            end
+        end,
         UPDATE_MOUSEOVER_UNIT = handleMouseover,
         PLAYER_REGEN_DISABLED = function()
             setFighting(true)

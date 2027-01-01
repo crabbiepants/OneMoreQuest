@@ -71,6 +71,7 @@ local CACHE_GENERATION_SIZE = 6000 -- values in a generation; twice this many ar
 Database.CACHE_GENERATION_SIZE = CACHE_GENERATION_SIZE
 local NOTHING = {} -- stands for "the database has no value" in the cache
 local youngCache, oldCache, youngCount = {}, {}, 0
+local authorityCache = {} -- [field][questId] = value or NOTHING (kept separate from youngCache so verifyReads stays pure)
 
 local function getCached(cache, entity, field, id)
     local byField = cache[entity]
@@ -102,6 +103,7 @@ end
 ---Forgets everything read of QuestieDB (for tests, and should its data ever change in a session).
 function Database.forgetReads()
     youngCache, oldCache, youngCount = {}, {}, 0
+    authorityCache = {}
 end
 
 ---@return any value QuestieDB's own, read afresh: for what must not be kept (a pass over every creature) and for
@@ -114,6 +116,15 @@ local function readField(entity, id, field)
 end
 
 local isPassingThrough = false -- a pass over the whole database is under way (Database.passThrough): nothing new is kept
+-- Transient pass-scoped scratch cache while Database.passThrough() runs in live frames (ns.frameNumber > 0).
+-- Cleared to nil when the outermost passThrough returns so 0 bytes are retained in idle memory, while eliminating
+-- 2x-4x duplicate LibQuestieDB binary decodes of the same quest/NPC/item fields during AvailabilityIndex.build().
+local passCache
+
+---@return boolean isPassing A whole-database scan is under way; callers with secondary caches should not retain entries
+function Database.isPassingThrough()
+    return isPassingThrough
+end
 
 local function getField(entity, id, field)
     if id == nil or field == nil or ns.frameNumber == 0 then
@@ -123,12 +134,34 @@ local function getField(entity, id, field)
     if value == nil then
         value = getCached(oldCache, entity, field, id)
         if value == nil then
+            if isPassingThrough and passCache then
+                local passValue = getCached(passCache, entity, field, id)
+                if passValue ~= nil then
+                    if passValue == NOTHING then
+                        return nil
+                    end
+                    return passValue
+                end
+            end
             if not Database.isAvailable() then
                 return nil -- not kept: the database may yet come
             end
             value = LibQuestieDB[entity].Get(id, field)
             if value == nil then
                 value = NOTHING
+            end
+            if isPassingThrough and passCache then
+                local byField = passCache[entity]
+                if not byField then
+                    byField = {}
+                    passCache[entity] = byField
+                end
+                local byId = byField[field]
+                if not byId then
+                    byId = {}
+                    byField[field] = byId
+                end
+                byId[id] = value
             end
         end
         if not isPassingThrough then
@@ -146,9 +179,16 @@ end
 ---map and the lists read all the time, and leave it all to the collector.
 function Database.passThrough(work, ...)
     local wasPassing = isPassingThrough
+    local prevPassCache = passCache
     isPassingThrough = true
+    if not wasPassing and ns.frameNumber > 0 then
+        passCache = {}
+    end
     local isFine, problem = pcall(work, ...)
     isPassingThrough = wasPassing
+    if not wasPassing then
+        passCache = prevPassCache
+    end
     if not isFine then
         error(problem, 0)
     end
@@ -227,15 +267,26 @@ end
 -- DungeonJournal addon's, what was learned by playing. The registry keeps which are in play, in their order, once a
 -- frame: a field QuestieDB leaves empty asks them tens of thousands of times as a list is worked out.
 local Integrations = ns.Integrations
--- The fields some provider is the word on (getAuthorityField), worked out again when the providers in play change
-local authorityFor
+-- Precomputed per-field provider lists and resolved authority-field cache, rebuilt when questData providers change.
+-- Empty fields with no provider return in a single hash lookup without calling Integrations.getActive(), and authority
+-- fields (requiredRaces, requiredClasses) avoid repeated xpcall overhead on cache hits.
+local authorityProvidersByField, fallbackProvidersByField, wildcardFallbackProviders
+local providersVersion = 0 -- bumped whenever questData providers change (avoids per-frame string key allocation)
+local cachedProvidersKey, cachedProvidersKeyVersion, cachedProvidersKeyAvailable
+
+local function clearProviderFieldCaches()
+    authorityProvidersByField, fallbackProvidersByField, wildcardFallbackProviders = nil, nil, nil
+    authorityCache = {}
+end
 
 Integrations.defineKind("questData", {
     policy = "chain",
     label = "Quest data",
     isOrderFixed = true,
     onChange = function()
-        authorityFor = nil
+        clearProviderFieldCaches()
+        providersVersion = providersVersion + 1
+        cachedProvidersKey = nil
         Database.forgetDungeons()
     end,
 })
@@ -248,42 +299,94 @@ end
 ---@return string key Which sources of quest data answer now: QuestieDB, and each other addon that adds to it (one
 ---may load in the middle of a session). Another key: what was worked out from the database is worked out again.
 function Database.getProvidersKey()
-    return (Database.isAvailable() and "1" or "0") .. Integrations.getKey("questData")
-end
-
----@return boolean canAnswer The provider may know this field of a quest (one that lists its fields is asked for
----those alone)
-local function canProvideQuestField(provider, field)
-    return provider.getQuestField ~= nil and (provider.questFields == nil or provider.questFields[field] == true)
+    local isAvail = Database.isAvailable()
+    if
+        ns.frameNumber > 0
+        and cachedProvidersKey ~= nil
+        and cachedProvidersKeyVersion == providersVersion
+        and cachedProvidersKeyAvailable == isAvail
+    then
+        return cachedProvidersKey
+    end
+    local key = (isAvail and "1" or "0") .. Integrations.getKey("questData")
+    if ns.frameNumber > 0 then
+        cachedProvidersKey, cachedProvidersKeyVersion, cachedProvidersKeyAvailable = key, providersVersion, isAvail
+    end
+    return key
 end
 
 local function isEmpty(value)
     return value == nil or value == 0 or value == "" or (type(value) == "table" and next(value) == nil)
 end
 
+local function buildProviderFieldMaps()
+    authorityProvidersByField, fallbackProvidersByField, wildcardFallbackProviders = {}, {}, {}
+    for _, provider in ipairs(getProviders()) do
+        if provider.getQuestField then
+            if type(provider.authorityFields) == "table" then
+                for name, isAuth in pairs(provider.authorityFields) do
+                    if isAuth then
+                        local list = authorityProvidersByField[name]
+                        if not list then
+                            list = {}
+                            authorityProvidersByField[name] = list
+                        end
+                        list[#list + 1] = provider
+                    end
+                end
+            end
+            if type(provider.questFields) == "table" then
+                for name, canAnswer in pairs(provider.questFields) do
+                    if canAnswer == true then
+                        local list = fallbackProvidersByField[name]
+                        if not list then
+                            list = {}
+                            fallbackProvidersByField[name] = list
+                        end
+                        list[#list + 1] = provider
+                    end
+                end
+            else
+                wildcardFallbackProviders[#wildcardFallbackProviders + 1] = provider
+            end
+        end
+    end
+end
+
 ---@return any value What a provider that is the word on this field says (the journal on a dungeon quest's faction):
 ---taken over QuestieDB's whenever it says anything, even 0 ("any race"); nil when none does
 local function getAuthorityField(questId, field)
-    if not authorityFor then
-        authorityFor = {}
-        for _, provider in ipairs(getProviders()) do
-            for name in pairs(type(provider.authorityFields) == "table" and provider.authorityFields or {}) do
-                authorityFor[name] = true
-            end
-        end
+    if not authorityProvidersByField then
+        buildProviderFieldMaps()
     end
-    if not authorityFor[field] then
+    local providers = authorityProvidersByField[field]
+    if not providers then
         return nil -- (most fields: no provider is the word on them, nothing to ask)
     end
-    for _, provider in ipairs(getProviders()) do
-        if provider.authorityFields and provider.authorityFields[field] and provider.getQuestField then
-            local provided = Integrations.call(provider, "getQuestField", questId, field)
-            if provided ~= nil then
-                return provided
-            end
+    if ns.frameNumber > 0 and not isPassingThrough then
+        local byQuest = authorityCache[field]
+        local cached = byQuest and byQuest[questId]
+        if cached ~= nil then
+            return cached ~= NOTHING and cached or nil
         end
     end
-    return nil
+    local answer
+    for index = 1, #providers do
+        local provided = Integrations.call(providers[index], "getQuestField", questId, field)
+        if provided ~= nil then
+            answer = provided
+            break
+        end
+    end
+    if ns.frameNumber > 0 and not isPassingThrough then
+        local byQuest = authorityCache[field]
+        if not byQuest then
+            byQuest = {}
+            authorityCache[field] = byQuest
+        end
+        byQuest[questId] = answer ~= nil and answer or NOTHING
+    end
+    return answer
 end
 
 function Database.getQuestField(questId, field)
@@ -295,26 +398,25 @@ function Database.getQuestField(questId, field)
     if not isEmpty(value) then
         return value
     end
-    local providers = getProviders()
-    if #providers == 0 then
-        return value
-    end
-    -- Only the providers that may know the field are asked (most fields none does: nothing more to look up)
-    local isAnyAble = false
-    for index = 1, #providers do
-        if canProvideQuestField(providers[index], field) then
-            isAnyAble = true
-            break
-        end
-    end
-    if not isAnyAble then
-        return value
+    local providers = fallbackProvidersByField[field]
+    local hasWildcards = #wildcardFallbackProviders > 0
+    if not providers and not hasWildcards then
+        return value -- no questData provider answers this field
     end
     if (field == "name" and value == nil) or (field ~= "name" and getField("Quest", questId, "name") == nil) then
         return value -- a quest QuestieDB does not have at all stays unknown (see above)
     end
-    for _, provider in ipairs(providers) do
-        if canProvideQuestField(provider, field) then
+    if providers and not hasWildcards then
+        for index = 1, #providers do
+            local provided = Integrations.call(providers[index], "getQuestField", questId, field)
+            if not isEmpty(provided) then
+                return provided
+            end
+        end
+        return value
+    end
+    for _, provider in ipairs(getProviders()) do
+        if provider.getQuestField and (provider.questFields == nil or provider.questFields[field] == true) then
             local provided = Integrations.call(provider, "getQuestField", questId, field)
             if not isEmpty(provided) then
                 return provided
@@ -461,28 +563,42 @@ end
 -- friendly to one faction only stand together. Each zone's map in patches of TOWN_CELL percent across; a place is in a
 -- faction's town when the patches round it hold at least TOWN_MIN_PEOPLE of that faction's people and TOWN_MAJORITY
 -- times as many as of the other's (a camp of the player's own side among them is not the other's town).
+-- Cell keys are packed integers (column * TOWN_ROW_STRIDE + row) and cell values pack Alliance and Horde counts
+-- (allianceCount * TOWN_PACK_SHIFT + hordeCount) to avoid per-cell sub-tables and per-lookup string allocations.
 local TOWN_CELL, TOWN_MIN_PEOPLE, TOWN_MAJORITY = 5, 8, 3
-local townCells -- [zoneId][column .. ":" .. row] = { A = people, H = people }, built on first use
+local TOWN_ROW_STRIDE = 32 -- coords are 0..100 -> row is 0..20
+local TOWN_PACK_SHIFT = 65536
+local townCells -- [zoneId][column * 32 + row] = allianceCount * 65536 + hordeCount, built on first use
 
 local function buildTownCells()
     if not Database.isAvailable() or type(LibQuestieDB.Npc.GetAllIds) ~= "function" then
         return -- (none kept: built once the database is there)
     end
     townCells = {}
+    local counted = {} -- reused per NPC: one person counts once in a patch, however many spots fall in it
     for _, npcId in ipairs(LibQuestieDB.Npc.GetAllIds()) do
         local faction = readField("Npc", npcId, "friendlyToFaction") -- read afresh: every creature passes, none to keep
         if faction == "A" or faction == "H" then
-            for zoneId, points in pairs(readField("Npc", npcId, "spawns") or {}) do
-                local cells = townCells[zoneId] or {}
-                townCells[zoneId] = cells
-                local counted = {} -- one person counts once in a patch, however many of their spots fall in it
-                for _, point in ipairs(points) do
-                    if point[1] >= 0 then
-                        local key = math.floor(point[1] / TOWN_CELL) .. ":" .. math.floor(point[2] / TOWN_CELL)
-                        if not counted[key] then
-                            counted[key] = true
-                            cells[key] = cells[key] or { A = 0, H = 0 }
-                            cells[key][faction] = cells[key][faction] + 1
+            local spawns = readField("Npc", npcId, "spawns")
+            if type(spawns) == "table" then
+                local add = faction == "A" and TOWN_PACK_SHIFT or 1
+                for zoneId, points in pairs(spawns) do
+                    local cells = townCells[zoneId]
+                    if not cells then
+                        cells = {}
+                        townCells[zoneId] = cells
+                    end
+                    for k in pairs(counted) do
+                        counted[k] = nil
+                    end
+                    for _, point in ipairs(points) do
+                        if point[1] >= 0 then
+                            local key = math.floor(point[1] / TOWN_CELL) * TOWN_ROW_STRIDE
+                                + math.floor(point[2] / TOWN_CELL)
+                            if not counted[key] then
+                                counted[key] = true
+                                cells[key] = (cells[key] or 0) + add
+                            end
                         end
                     end
                 end
@@ -497,8 +613,11 @@ end
 ---@return boolean isHostile The place stands in a town of the faction the player is not
 function Database.isInHostileTown(zoneId, x, y)
     local playerFaction = Database.getPlayerFaction()
-    local hostile = playerFaction == "Horde" and "A" or playerFaction == "Alliance" and "H" or nil
-    if not hostile or not zoneId or not x or x < 0 then
+    local isHostileAlliance = playerFaction == "Horde"
+    if not isHostileAlliance and playerFaction ~= "Alliance" then
+        return false
+    end
+    if not zoneId or not x or x < 0 then
         return false
     end
     if not townCells then
@@ -508,17 +627,21 @@ function Database.isInHostileTown(zoneId, x, y)
     if not cells then
         return false
     end
-    local own = hostile == "A" and "H" or "A"
     local column, row = math.floor(x / TOWN_CELL), math.floor(y / TOWN_CELL)
-    local hostileCount, ownCount = 0, 0
+    local allianceCount, hordeCount = 0, 0
     for dx = -1, 1 do
+        local colBase = (column + dx) * TOWN_ROW_STRIDE
         for dy = -1, 1 do
-            local cell = cells[(column + dx) .. ":" .. (row + dy)]
-            if cell then
-                hostileCount, ownCount = hostileCount + cell[hostile], ownCount + cell[own]
+            local packed = cells[colBase + row + dy]
+            if packed then
+                local a = math.floor(packed / TOWN_PACK_SHIFT)
+                allianceCount = allianceCount + a
+                hordeCount = hordeCount + (packed - a * TOWN_PACK_SHIFT)
             end
         end
     end
+    local hostileCount = isHostileAlliance and allianceCount or hordeCount
+    local ownCount = isHostileAlliance and hordeCount or allianceCount
     return hostileCount >= TOWN_MIN_PEOPLE and hostileCount >= TOWN_MAJORITY * ownCount
 end
 
@@ -527,15 +650,29 @@ end
 ---stands only in the other faction's capitals is out of reach all the same: an Argent Dawn officer in Darnassus
 ---is no use to the Horde.
 function Database.isNpcFriendly(npcId)
+    local passFriendly = isPassingThrough and passCache and passCache._friendly
+    if passFriendly and passFriendly[npcId] ~= nil then
+        return passFriendly[npcId]
+    end
     local friendlyTo = getField("Npc", npcId, "friendlyToFaction")
     local playerFaction = Database.getPlayerFaction()
+    local isFriendly
     if playerFaction == "Alliance" and friendlyTo == "H" or playerFaction == "Horde" and friendlyTo == "A" then
-        return false
+        isFriendly = false
+    else
+        -- Not one standing only in the other side's towns: a prisoner in an enemy fort (Gilthares in Northwatch Hold)
+        -- or a farm full of the other side's people (Stanley in Hillsbrad Fields) is just where a quest sends the
+        -- player. Only a town spot among others is left out, where a quest's places are listed (Location)
+        isFriendly = not isOnlyInHostileCapitals(npcId, playerFaction)
     end
-    -- Not one standing only in the other side's towns: a prisoner in an enemy fort (Gilthares in Northwatch Hold) or a
-    -- farm full of the other side's people (Stanley in Hillsbrad Fields) is just where a quest sends the player. Only a
-    -- town spot among others is left out, where a quest's places are listed (Location)
-    return not isOnlyInHostileCapitals(npcId, playerFaction)
+    if isPassingThrough and passCache then
+        if not passFriendly then
+            passFriendly = {}
+            passCache._friendly = passFriendly
+        end
+        passFriendly[npcId] = isFriendly
+    end
+    return isFriendly
 end
 
 local getZoneMaps -- defined with the zone tables below
@@ -744,16 +881,29 @@ end
 ---filing or the places of a quest's work say.
 ---@return number? dungeonId The dungeon such a source lists the quest under; nil when none does
 function Database.getListedDungeonId(questId)
+    local passListed = isPassingThrough and passCache and passCache._listed
+    if passListed and passListed[questId] ~= nil then
+        return passListed[questId] or nil
+    end
+    local found
     for _, provider in ipairs(getProviders()) do
         if provider.getQuestDungeonName then
             local name = Integrations.call(provider, "getQuestDungeonName", questId)
             local dungeon = type(name) == "string" and Database.getDungeonByName(name)
             if dungeon then
-                return dungeon.areaId
+                found = dungeon.areaId
+                break
             end
         end
     end
-    return nil
+    if isPassingThrough and passCache then
+        if not passListed then
+            passListed = {}
+            passCache._listed = passListed
+        end
+        passListed[questId] = found or false
+    end
+    return found
 end
 
 ---@return number? experience What turning the quest in gives at the level it was designed for
@@ -832,7 +982,8 @@ function Database.getItemDropChance(itemId, npcId)
         dropPercentByItemId = isSuccess and type(value) == "table" and value or {}
         pcall(applyDropCorrections, dropPercentByItemId)
     end
-    local percent = (dropPercentByItemId[itemId] or {})[npcId]
+    local byNpc = dropPercentByItemId[itemId]
+    local percent = byNpc and byNpc[npcId]
     return type(percent) == "number" and percent > 0 and percent / 100 or nil
 end
 
@@ -978,8 +1129,21 @@ function Database.getParentZoneId(areaId)
     if areaId == nil then
         return nil
     end
-    Database.getDungeon(nil) -- (the dungeons merged again first, when a provider came since)
     local sources = parentZoneSources
+    if
+        ns.frameNumber > 0
+        and dungeonsByAreaId
+        and dungeonsCheckedFrame == ns.frameNumber
+        and sources.zoneMaps == zoneMaps
+        and sources.dungeons == dungeonsByAreaId
+        and sources.version == dungeonsVersion
+    then
+        local fast = parentZoneIds[areaId]
+        if fast ~= nil then
+            return fast
+        end
+    end
+    Database.getDungeon(nil) -- (the dungeons merged again first, when a provider came since)
     if sources.zoneMaps ~= zoneMaps or sources.dungeons ~= dungeonsByAreaId or sources.version ~= dungeonsVersion then
         parentZoneIds = {}
         sources.zoneMaps, sources.dungeons, sources.version = zoneMaps, dungeonsByAreaId, dungeonsVersion

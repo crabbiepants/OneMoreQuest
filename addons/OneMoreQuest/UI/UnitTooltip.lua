@@ -137,6 +137,65 @@ local function hasOpenLine(lines)
     return false
 end
 
+-- Reverse index of unfinished log quests by creature ID: worked out once per log change so hovering or spawning a
+-- non-quest creature exits in O(1) without scanning every quest and objective in the log.
+local npcQuests -- [npcId] = { questId, ... }; nil until first compose after log change
+
+local function noteNpcQuest(npcId, questId)
+    if type(npcId) ~= "number" then
+        return
+    end
+    local list = npcQuests[npcId]
+    if not list then
+        npcQuests[npcId] = { questId }
+    elseif list[#list] ~= questId then
+        list[#list + 1] = questId
+    end
+end
+
+local function buildNpcQuests()
+    npcQuests = {}
+    for _, questId in ipairs(ns.QuestState.getLogQuestIds()) do
+        local quest = ns.QuestState.getQuest(questId)
+        if quest and not quest.isComplete and quest.objectives then
+            local monsterIndex, itemIndex = 0, 0
+            local objectivesData
+            for _, objective in ipairs(quest.objectives) do
+                if objective.type == "monster" then
+                    monsterIndex = monsterIndex + 1
+                    if objectivesData == nil then
+                        objectivesData = ns.Database.getQuestField(questId, "objectives") or false
+                    end
+                    if objectivesData then
+                        local creatures = objectivesData[CREATURES]
+                        local creature = creatures and creatures[monsterIndex]
+                        if creature then
+                            noteNpcQuest(creature[1], questId)
+                        else
+                            local killCredits = objectivesData[KILL_CREDITS]
+                            local killCredit = killCredits
+                                and killCredits[monsterIndex - (creatures and #creatures or 0)]
+                            if killCredit and killCredit[1] then
+                                for _, creditNpcId in ipairs(killCredit[1]) do
+                                    noteNpcQuest(creditNpcId, questId)
+                                end
+                            end
+                        end
+                    end
+                elseif objective.type == "item" then
+                    itemIndex = itemIndex + 1
+                    local target = ns.Location.getObjectiveTarget(questId, "item", itemIndex)
+                    if target and target.itemId then
+                        for _, dropNpcId in ipairs(ns.Drops.getNpcIds(target.itemId)) do
+                            noteNpcQuest(dropNpcId, questId)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 ---What a creature is worth to the quests in the log: only what the player's spoiler choices let be told (in Guide,
 ---everything, nothing asked).
 ---@return UnitTooltipQuest[] quests In the log's order; empty when it counts for none
@@ -145,8 +204,15 @@ function UnitTooltip.compose(npcId)
     if not npcId then
         return quests
     end
+    if not npcQuests then
+        buildNpcQuests()
+    end
+    local questIds = npcQuests[npcId]
+    if not questIds then
+        return quests
+    end
     local isSpoiling = ns.Spoilers.isActive()
-    for _, questId in ipairs(ns.QuestState.getLogQuestIds()) do
+    for _, questId in ipairs(questIds) do
         local quest = ns.QuestState.getQuest(questId)
         local lines = composeQuestLines(quest, questId, npcId, isSpoiling)
         -- Only quests it still helps with: a finished objective is shown only beside one that is not
@@ -210,8 +276,9 @@ local function addObjectiveLine(tooltip, line)
 end
 
 ---Adds the lines for a creature to a tooltip.
-function UnitTooltip.addLines(tooltip, npcId)
-    local quests = UnitTooltip.compose(npcId)
+---@param quests table[]? Pre-composed quest list (reused from leaveOutGameLine when available)
+function UnitTooltip.addLines(tooltip, npcId, quests)
+    quests = quests or UnitTooltip.compose(npcId)
     if #quests == 0 then
         return false
     end
@@ -307,15 +374,17 @@ end
 local addedTo = {} -- [tooltip] = the creature whose lines it shows, until the game clears it
 local itemAddedTo = {} -- [tooltip] = the item whose lines it shows, until the game clears it
 
+local function readQuestieTooltipFlag()
+    return Questie.db.profile.enableTooltips
+end
+
 ---@return boolean isShowing Questie runs with its own quest lines on creatures' tooltips: ours would repeat them
 local function isQuestieShowingTooltips()
     local isLoaded = ns.isAddOnLoaded("Questie")
     if not isLoaded then
         return false
     end
-    local isRead, isEnabled = pcall(function()
-        return Questie.db.profile.enableTooltips
-    end)
+    local isRead, isEnabled = pcall(readQuestieTooltipFlag)
     return not isRead or isEnabled ~= false -- when its setting cannot be read, it is taken to be on
 end
 UnitTooltip.isQuestieShowingTooltips = isQuestieShowingTooltips
@@ -353,16 +422,19 @@ end
 -- follows its title's fate. A quest ours say nothing of (one only a party member has, one the spoiler choices hold
 -- back, one the database does not tie to the creature) keeps the game's lines.
 local gameLinesOf = {} -- [tooltip] = the creature its game's quest lines were decided for, until the game clears it
+local composedOf = {} -- [tooltip] = the UnitTooltip.compose(npcId) result reused by handleUnitTooltip
 local ourQuestsOf = {} -- [tooltip] = { [questId] = true }: the quests our lines cover on it
 local isQuestLeftOut = {} -- [tooltip] = the lines of the quest whose title came last are left out
 
 ---@return table questIds { [questId] = true } for the quests our lines say something of on a creature
+---@return table[] quests
 local function composeQuestSet(npcId)
+    local quests = UnitTooltip.compose(npcId)
     local questIds = {}
-    for _, quest in ipairs(UnitTooltip.compose(npcId)) do
+    for _, quest in ipairs(quests) do
         questIds[quest.questId] = true
     end
-    return questIds
+    return questIds, quests
 end
 
 ---@return boolean isTitle The line is a quest's title row: the rows after it are that quest's
@@ -400,7 +472,7 @@ local function leaveOutGameLine(tooltip, lineData)
     local isNewTooltip = gameLinesOf[tooltip] ~= npcId
     if isNewTooltip then
         gameLinesOf[tooltip] = npcId
-        ourQuestsOf[tooltip] = composeQuestSet(npcId)
+        ourQuestsOf[tooltip], composedOf[tooltip] = composeQuestSet(npcId)
     end
     local isTitle, questId = readTitle(lineData)
     if questId then
@@ -424,7 +496,8 @@ local function handleUnitTooltip(tooltip, data)
     if not npcId or addedTo[tooltip] == npcId then
         return
     end
-    local isAdded = isObjectives and UnitTooltip.addLines(tooltip, npcId)
+    local cachedQuests = gameLinesOf[tooltip] == npcId and composedOf[tooltip] or nil
+    local isAdded = isObjectives and UnitTooltip.addLines(tooltip, npcId, cachedQuests)
     local isStartAdded = isStarters and ns.StarterTooltip.addCreatureLines(tooltip, npcId)
     if isAdded or isStartAdded then
         addedTo[tooltip] = npcId
@@ -439,7 +512,9 @@ local function handleItemTooltip(tooltip, data)
     local itemId = data and data.id
     if not itemId and tooltip.GetItem then
         local _, link = tooltip:GetItem()
-        itemId = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+        if not (issecretvalue and issecretvalue(link)) and type(link) == "string" then
+            itemId = tonumber(link:match("item:(%d+)"))
+        end
     end
     if type(itemId) ~= "number" or (issecretvalue and issecretvalue(itemId)) or itemAddedTo[tooltip] == itemId then
         return
@@ -457,7 +532,8 @@ function UnitTooltip.create()
     if GameTooltip and GameTooltip.HookScript then
         GameTooltip:HookScript("OnTooltipCleared", function(tooltip)
             addedTo[tooltip], itemAddedTo[tooltip] = nil, nil
-            gameLinesOf[tooltip], ourQuestsOf[tooltip], isQuestLeftOut[tooltip] = nil, nil, nil
+            gameLinesOf[tooltip], composedOf[tooltip], ourQuestsOf[tooltip], isQuestLeftOut[tooltip] =
+                nil, nil, nil, nil
         end)
     end
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
@@ -486,8 +562,8 @@ end
 ns.registerModule({
     name = "UnitTooltip",
     create = UnitTooltip.create,
-    -- The log changed (a redraw of everything): which quests ask for which item is worked out again at the next hover
+    -- The log changed (a redraw of everything): which quests ask for which item or creature is worked out again at the next hover
     invalidate = function()
-        itemQuests = nil
+        itemQuests, npcQuests = nil, nil
     end,
 })

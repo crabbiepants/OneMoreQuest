@@ -12,10 +12,28 @@ local AREA_ID_BASE = 1000000 -- a learned dungeon's own area ID is this plus the
 local SAMPLE_SECONDS = 2 -- how often the player's place outside is noted, to know the entrance once inside
 local ENTRANCE_MAX_AGE_SECONDS = 120 -- a place noted longer before going in is not the way in
 
-local lastOutside -- { zoneId, x, y, time }: where the player last stood outside an instance
+local lastOutside -- { zoneId, x, y, time, isAway }: where the player last stood outside an instance (reused in place)
 local learningInstanceId -- the unknown instance the player is inside
 local isLeavingToEntrance = false -- left an unknown instance with no entrance yet: the next place outside is it
 local fulfilledByQuestId = {} -- the objectives done of each quest in the log, at the last look inside
+local eventFrame
+local INSTANCE_QUEST_EVENTS = { "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE" }
+local areQuestEventsRegistered = false
+
+---Registers or unregisters quest tracking events so they run only while inside an unknown instance.
+local function syncQuestEvents(shouldListen)
+    if not eventFrame or areQuestEventsRegistered == shouldListen then
+        return
+    end
+    areQuestEventsRegistered = shouldListen
+    local method = shouldListen and eventFrame.RegisterEvent or eventFrame.UnregisterEvent
+    if not method then
+        return
+    end
+    for _, event in ipairs(INSTANCE_QUEST_EVENTS) do
+        pcall(method, eventFrame, event)
+    end
+end
 
 ---@class LearnedDungeonRecord
 ---@field name string
@@ -191,8 +209,8 @@ local function getUnknownInstance()
     return instanceId, name, instanceType == "raid"
 end
 
----@return { zoneId: number, x: number, y: number }? place Where the player stands, as the database writes places
-local function getPlayerPlace()
+---@return number? zoneId, number? x, number? y Where the player stands, as the database writes places
+local function readPlayerCoords()
     local uiMapId = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
     local position = uiMapId and C_Map.GetPlayerMapPosition(uiMapId, "player")
     local zoneId = uiMapId and ns.Database.getAreaId(uiMapId)
@@ -200,10 +218,24 @@ local function getPlayerPlace()
         return nil
     end
     local x, y = position:GetXY()
-    if not x or (x == 0 and y == 0) then
+    if
+        type(x) ~= "number"
+        or type(y) ~= "number"
+        or (issecretvalue and (issecretvalue(x) or issecretvalue(y)))
+        or (x == 0 and y == 0)
+    then
         return nil
     end
-    return { zoneId = zoneId, x = math.floor(x * 1000 + 0.5) / 10, y = math.floor(y * 1000 + 0.5) / 10 }
+    return zoneId, math.floor(x * 1000 + 0.5) / 10, math.floor(y * 1000 + 0.5) / 10
+end
+
+---@return { zoneId: number, x: number, y: number }? place Where the player stands, as the database writes places
+local function getPlayerPlace()
+    local zoneId, x, y = readPlayerCoords()
+    if not zoneId then
+        return nil
+    end
+    return { zoneId = zoneId, x = x, y = y }
 end
 
 ---A group the game's dungeon finder made is carried in and out, never through the entrance.
@@ -295,6 +327,7 @@ local function handleWorldEntered()
         end
         learningInstanceId = instanceId
         fulfilledByQuestId = readFulfilled()
+        syncQuestEvents(true)
         return
     end
     if learningInstanceId then
@@ -316,6 +349,7 @@ local function handleWorldEntered()
         end
     end
     learningInstanceId = nil
+    syncQuestEvents(false)
 end
 
 ---Reacts to the game: going in or out of an instance, quests picked up, handed in or moved on while inside.
@@ -339,22 +373,27 @@ function LearnedDungeons.notePlace()
     if IsInInstance and IsInInstance() then
         return
     end
-    local place = getPlayerPlace()
-    if place then
+    -- A place at an inn or in a city is never an entrance: mark isAway without querying map APIs or allocating Vector2D
+    if isResting() then
+        if lastOutside then
+            lastOutside.isAway = true
+        end
+        return
+    end
+    local zoneId, x, y = readPlayerCoords()
+    if zoneId then
+        local place = lastOutside or {}
+        place.zoneId, place.x, place.y = zoneId, x, y
         place.time = GetTime and GetTime() or 0
-        -- A place at an inn or in a city is no way in: summoned in from there, the entrance is not where the player was
-        -- (a ghost walking back in is at the way in, so that counts)
-        place.isAway = isResting() or nil
+        place.isAway = nil
         lastOutside = place
     end
 end
 
 function LearnedDungeons.create()
-    local frame = CreateFrame("Frame")
-    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE" }) do
-        pcall(frame.RegisterEvent, frame, event)
-    end
-    frame:SetScript("OnEvent", function(_, event, ...)
+    eventFrame = CreateFrame("Frame")
+    pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_ENTERING_WORLD")
+    eventFrame:SetScript("OnEvent", function(_, event, ...)
         LearnedDungeons.handleEvent(event, ...)
     end)
     C_Timer.NewTicker(SAMPLE_SECONDS, LearnedDungeons.notePlace)

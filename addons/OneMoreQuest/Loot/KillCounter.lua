@@ -21,10 +21,31 @@ local FOUGHT_SECONDS = 600 -- a creature fought this long ago and not seen dying
 local eventFrame
 local foughtAt = {} -- [creature GUID] = when it was last seen fighting your group
 local countedAt = {} -- [creature GUID] = when its death was counted: a death counts once, however often it is told
-local diedAt = {} -- [creature GUID] = when it died before it was seen fighting your group (a one-shot kill: the game
+local diedAt, diedAtCount = {}, 0 -- [creature GUID] = when it died before it was seen fighting your group (a one-shot kill: the game
 -- may tell the death before the creature's first update in combat); a sighting soon after still claims it
 local LATE_SIGHTING_SECONDS = 2
+local DIED_SWEEP_LIMIT = 64 -- sweep stale diedAt entries out of combat so idle city deaths cannot leak forever
 local COUNTED_SECONDS = 900 -- a death counted is remembered this long: its corpse is gone by then
+local PARTY_TARGETS = {
+    pet = "pettarget",
+    party1 = "party1target",
+    party2 = "party2target",
+    party3 = "party3target",
+    party4 = "party4target",
+}
+-- Friendly player/party/pet units can never be enemy kill targets: reject in O(1) without calling UnitExists/etc.
+local IGNORED_UNITS = {
+    player = true,
+    pet = true,
+    party1 = true,
+    party2 = true,
+    party3 = true,
+    party4 = true,
+    partypet1 = true,
+    partypet2 = true,
+    partypet3 = true,
+    partypet4 = true,
+}
 
 local function getCharacterRecords()
     return ns.getCharacterRecords("killCounts")
@@ -79,6 +100,47 @@ local function closeDrySpell(record)
     record.killsSinceDrop = 0
 end
 
+---Counts one killed creature against a single item objective of a quest.
+local function countObjectiveKill(records, questId, index, objective, itemId, npcId)
+    if objective.isFinished then
+        return false
+    end
+    local chance = ns.Drops.getChance(itemId, npcId)
+    if not chance and not ns.Drops.isDroppedBy(itemId, npcId) then
+        return false
+    end
+    records[questId] = records[questId] or {}
+    local record = records[questId][index]
+    if not record then
+        -- Counting starts now: the drops already in the bags were not counted for, so they are left out
+        record = { kills = 0, knownKills = 0, chanceSum = 0, startFulfilled = objective.fulfilled }
+        records[questId][index] = record
+    end
+    -- The item's count rose since the last kill: that kill dropped it. One that fell (an item destroyed or
+    -- traded away) is followed down, so the next drop shows as a rise again
+    local seen = record.seenFulfilled or record.startFulfilled
+    if objective.fulfilled > seen then
+        closeDrySpell(record)
+        record.seenFulfilled = objective.fulfilled
+    elseif objective.fulfilled < seen then
+        record.seenFulfilled = objective.fulfilled
+    end
+    record.killsSinceDrop = (record.killsSinceDrop or 0) + 1
+    record.kills = record.kills + 1
+    record.lastNpcId = npcId
+    -- For the chronicle: the item, how many were needed, and which creatures the kills were
+    record.itemId, record.required = itemId, objective.required
+    record.killsByNpcId = record.killsByNpcId or {}
+    record.killsByNpcId[npcId] = (record.killsByNpcId[npcId] or 0) + 1
+    if chance then
+        record.knownKills = record.knownKills + 1
+        -- The player's own chance from this kill (shared round), and the item's plain chance
+        record.chanceSum = record.chanceSum + chance / KillCounter.getSharerCount(questId, index, npcId)
+        record.plainChanceSum = (record.plainChanceSum or 0) + chance
+    end
+    return true
+end
+
 ---A creature died to you or your group: it counts for every unfinished objective whose item it drops. Kills are
 ---the group's; a quest item's drop goes round between those who need it, so in a group of three needing it a
 ---kill is a third of a chance for the player.
@@ -86,45 +148,23 @@ function KillCounter.handleKill(npcId)
     local records = getCharacterRecords()
     local isCounted = false
     for _, questId in ipairs(ns.QuestState.getLogQuestIds()) do
-        forEachItemObjective(questId, function(index, objective, itemId)
-            if objective.isFinished then
-                return
+        local quest = ns.QuestState.getQuest(questId)
+        local itemIndex = 0
+        for index, objective in ipairs(quest and quest.objectives or {}) do
+            if objective.type == "item" then
+                itemIndex = itemIndex + 1
+                if not objective.isFinished then
+                    local target = ns.Location.getObjectiveTarget(questId, "item", itemIndex)
+                    if
+                        target
+                        and target.itemId
+                        and countObjectiveKill(records, questId, index, objective, target.itemId, npcId)
+                    then
+                        isCounted = true
+                    end
+                end
             end
-            local chance = ns.Drops.getChance(itemId, npcId)
-            if not chance and not ns.Drops.isDroppedBy(itemId, npcId) then
-                return
-            end
-            records[questId] = records[questId] or {}
-            local record = records[questId][index]
-            if not record then
-                -- Counting starts now: the drops already in the bags were not counted for, so they are left out
-                record = { kills = 0, knownKills = 0, chanceSum = 0, startFulfilled = objective.fulfilled }
-                records[questId][index] = record
-            end
-            -- The item's count rose since the last kill: that kill dropped it. One that fell (an item destroyed or
-            -- traded away) is followed down, so the next drop shows as a rise again
-            local seen = record.seenFulfilled or record.startFulfilled
-            if objective.fulfilled > seen then
-                closeDrySpell(record)
-                record.seenFulfilled = objective.fulfilled
-            elseif objective.fulfilled < seen then
-                record.seenFulfilled = objective.fulfilled
-            end
-            record.killsSinceDrop = (record.killsSinceDrop or 0) + 1
-            record.kills = record.kills + 1
-            record.lastNpcId = npcId
-            -- For the chronicle: the item, how many were needed, and which creatures the kills were
-            record.itemId, record.required = itemId, objective.required
-            record.killsByNpcId = record.killsByNpcId or {}
-            record.killsByNpcId[npcId] = (record.killsByNpcId[npcId] or 0) + 1
-            if chance then
-                record.knownKills = record.knownKills + 1
-                -- The player's own chance from this kill (shared round), and the item's plain chance
-                record.chanceSum = record.chanceSum + chance / KillCounter.getSharerCount(questId, index, npcId)
-                record.plainChanceSum = (record.plainChanceSum or 0) + chance
-            end
-            isCounted = true
-        end)
+        end
     end
     if isCounted then
         ns.Profit.invalidate() -- its kills still to go are the counter's
@@ -363,6 +403,17 @@ function KillCounter.handleDeath(guid)
     end
     local now = GetTime and GetTime() or 0
     if not foughtAt[guid] then
+        if not diedAt[guid] then
+            if diedAtCount >= DIED_SWEEP_LIMIT then
+                for oldGuid, time in pairs(diedAt) do
+                    if now - time > LATE_SIGHTING_SECONDS then
+                        diedAt[oldGuid] = nil
+                        diedAtCount = diedAtCount - 1
+                    end
+                end
+            end
+            diedAtCount = diedAtCount + 1
+        end
         diedAt[guid] = now -- not seen fighting yet: a sighting in a moment may still show it was ours
         return
     end
@@ -392,6 +443,7 @@ local function forgetOldFights()
     for guid, time in pairs(diedAt) do
         if now - time > LATE_SIGHTING_SECONDS then
             diedAt[guid] = nil
+            diedAtCount = math.max(diedAtCount - 1, 0)
         end
     end
 end
@@ -405,7 +457,11 @@ local function handleEvent(_, event, ...)
         or event == "UNIT_THREAT_LIST_UPDATE"
         or event == "NAME_PLATE_UNIT_ADDED"
     then
-        KillCounter.noteUnit((...))
+        local unit = ...
+        if IGNORED_UNITS[unit] or (type(unit) == "string" and unit:byte(1) == 114 and unit:sub(1, 4) == "raid") then
+            return -- players and party/raid/pet units cannot be enemy kill targets
+        end
+        KillCounter.noteUnit(unit)
     elseif event == "PLAYER_TARGET_CHANGED" then
         KillCounter.noteUnit("target")
     elseif event == "UPDATE_MOUSEOVER_UNIT" then
@@ -416,9 +472,9 @@ local function handleEvent(_, event, ...)
         KillCounter.noteUnit("softenemy") -- the enemy the game picks for an action without a target
     elseif event == "UNIT_TARGET" then
         -- What a party member or the pet is fighting
-        local unit = ...
-        if unit == "pet" or (type(unit) == "string" and unit:match("^party%d$")) then
-            KillCounter.noteUnit(unit .. "target")
+        local targetUnit = PARTY_TARGETS[...]
+        if targetUnit then
+            KillCounter.noteUnit(targetUnit)
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         forgetOldFights()

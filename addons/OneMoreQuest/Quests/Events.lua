@@ -87,6 +87,10 @@ local calendarAskedFor -- the month the realm's calendar was last asked for ("ye
 local version = 0 -- raised whenever what runs changes (Events.getChangeKey)
 local checkedAt -- when last worked out (GetTime)
 local CHECK_SECONDS = 60
+local CALENDAR_OFFSETS = { 0, 1, -1 }
+local EMPTY_EVENTS = {}
+local faireStartCache = {} -- [year * 12 + month] = Darkmoon Faire start day
+local lastUpdateStamp, lastUpdateCalendar -- skip recomputing inside the same minute when calendar did not change
 
 ---@return table now { year, month, monthDay, hour, minute } in realm time
 local function getNow()
@@ -131,8 +135,15 @@ end
 
 ---@return number? day The Darkmoon Faire's first day this month, by the weekday of the 1st
 function Events.getFaireStartDay(year, month)
+    local key = year * 12 + month
+    local cached = faireStartCache[key]
+    if cached ~= nil then
+        return cached or nil
+    end
     local first = date("*t", time({ year = year, month = month, day = 1, hour = 12 }))
-    return first and FAIRE_START_DAY[first.wday]
+    local day = first and FAIRE_START_DAY[first.wday] or false
+    faireStartCache[key] = day
+    return day or nil
 end
 
 ---@return boolean isOpen The Darkmoon Faire is open: Monday 4:00 to the next Monday 4:00
@@ -182,7 +193,7 @@ local function readCalendar()
     local now = getNow()
     -- The month shown is the one the calendar opened on: after a month's end it is the month next to it
     local offset, info
-    for _, tried in ipairs({ 0, 1, -1 }) do
+    for _, tried in ipairs(CALENDAR_OFFSETS) do
         local isRead, shown = pcall(calendar.GetMonthInfo, tried)
         if isRead and type(shown) == "table" and shown.month == now.month and shown.year == now.year then
             offset, info = tried, shown
@@ -214,11 +225,11 @@ end
 ---Asks the realm for this month's holidays (CALENDAR_UPDATE_EVENT_LIST answers), once a month: at login, and when a
 ---new month begins while playing.
 local function askCalendar(now)
-    local month = now.year .. "-" .. now.month
-    if calendarAskedFor == month or not (C_Calendar and C_Calendar.OpenCalendar) then
+    local monthKey = now.year * 12 + now.month
+    if calendarAskedFor == monthKey or not (C_Calendar and C_Calendar.OpenCalendar) then
         return
     end
-    calendarAskedFor = month
+    calendarAskedFor = monthKey
     pcall(C_Calendar.OpenCalendar)
 end
 
@@ -228,7 +239,7 @@ local function getCalendarRunning(now)
     if not calendarMonth or calendarMonth.year ~= now.year or calendarMonth.month ~= now.month then
         return nil
     end
-    return calendarMonth.days[now.monthDay] or {}
+    return calendarMonth.days[now.monthDay] or EMPTY_EVENTS
 end
 
 ---@return table running [event key] = true for each event running now: the calendar's holidays where it speaks
@@ -286,6 +297,11 @@ function Events.update()
     checkedAt = getTime()
     local now = getNow()
     askCalendar(now) -- (a new month: its holidays asked for)
+    local stamp = now.year * 100000000 + getStamp(now.month, now.monthDay, now.hour, now.minute)
+    if stamp == lastUpdateStamp and calendarMonth == lastUpdateCalendar then
+        return
+    end
+    lastUpdateStamp, lastUpdateCalendar = stamp, calendarMonth
     local running = composeRunning(now)
     local openDaysKey = composeOpenDaysKey(now, running)
     if openDaysKey == activeDaysKey and isSameEvents(running, active) then

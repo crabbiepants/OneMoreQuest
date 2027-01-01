@@ -86,6 +86,8 @@ MapUtils.onLoginSettled = MapUtils.ask
 -- in the world. OneMoreQuest's marks of those zones too, then, placed by the game's own reckoning, as far as the view
 -- reaches (MapPins' view; as for OpenMap, whose joining is its own).
 ---A point of one zone's map on the map shown, through the world: anywhere on the continent, past the map's edges too.
+local projectPoint
+
 local function project(placeMapId, x, y, mapId)
     if placeMapId == mapId then
         return x, y
@@ -93,7 +95,12 @@ local function project(placeMapId, x, y, mapId)
     if not (C_Map.GetWorldPosFromMapPos and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
         return nil, nil
     end
-    local continentId, position = C_Map.GetWorldPosFromMapPos(placeMapId, CreateVector2D(x, y))
+    if projectPoint and projectPoint.SetXY then
+        projectPoint:SetXY(x, y)
+    else
+        projectPoint = CreateVector2D(x, y)
+    end
+    local continentId, position = C_Map.GetWorldPosFromMapPos(placeMapId, projectPoint)
     if not position then
         return nil, nil
     end

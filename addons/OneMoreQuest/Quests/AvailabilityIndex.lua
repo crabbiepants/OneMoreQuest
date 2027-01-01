@@ -38,8 +38,22 @@ local REPUTATION_FIELDS = { "requiredMinRep", "requiredMaxRep" }
 
 ---Adds a value to the list kept under a key, the list made on first use.
 local function appendTo(lists, key, value)
-    lists[key] = lists[key] or {}
-    table.insert(lists[key], value)
+    local list = lists[key]
+    if not list then
+        list = {}
+        lists[key] = list
+    end
+    list[#list + 1] = value
+end
+
+---Adds a value to a list once when callers visit values in order (deduplicating against the last entry).
+local function appendUnique(lists, key, value)
+    local list = lists[key]
+    if not list then
+        lists[key] = { value }
+    elseif list[#list] ~= value then
+        list[#list + 1] = value
+    end
 end
 
 ---A quest that starts inside a dungeon is filed under the dungeon and under the zone its entrance stands in,
@@ -49,37 +63,53 @@ end
 local function addToZones(questIdsByZoneId, places, questId, entranceQuestIds)
     local seenZones, outsideZones, entranceDungeons = {}, {}, {}
     for _, place in ipairs(places) do
-        local dungeon = place.groupZoneId ~= place.mapZoneId and ns.Database.getDungeon(place.groupZoneId)
-        if dungeon and place.mapZoneId then
-            entranceDungeons[place.mapZoneId] = dungeon.areaId
-        elseif not dungeon then
-            for _, zoneId in ipairs({ place.mapZoneId, place.groupZoneId }) do
-                outsideZones[zoneId] = true
+        local groupZoneId, mapZoneId = place.groupZoneId, place.mapZoneId
+        local dungeon = groupZoneId ~= mapZoneId and ns.Database.getDungeon(groupZoneId)
+        if dungeon and mapZoneId then
+            entranceDungeons[mapZoneId] = dungeon.areaId
+        elseif not dungeon and mapZoneId then
+            outsideZones[mapZoneId] = true
+            if groupZoneId then
+                outsideZones[groupZoneId] = true
             end
         end
-        for _, zoneId in ipairs({ place.groupZoneId, place.mapZoneId }) do
-            if not seenZones[zoneId] then
-                seenZones[zoneId] = true
-                appendTo(questIdsByZoneId, zoneId, questId)
+        if groupZoneId then
+            if not seenZones[groupZoneId] then
+                seenZones[groupZoneId] = true
+                appendTo(questIdsByZoneId, groupZoneId, questId)
+            end
+            if mapZoneId and not seenZones[mapZoneId] then
+                seenZones[mapZoneId] = true
+                appendTo(questIdsByZoneId, mapZoneId, questId)
             end
         end
     end
-    for zoneId, dungeonId in pairs(entranceQuestIds and entranceDungeons or {}) do
-        if not outsideZones[zoneId] then
-            entranceQuestIds[zoneId] = entranceQuestIds[zoneId] or {}
-            entranceQuestIds[zoneId][questId] = dungeonId
+    if entranceQuestIds then
+        for zoneId, dungeonId in pairs(entranceDungeons) do
+            if not outsideZones[zoneId] then
+                entranceQuestIds[zoneId] = entranceQuestIds[zoneId] or {}
+                entranceQuestIds[zoneId][questId] = dungeonId
+            end
         end
     end
 end
 
----@return table set The NPCs and objects a quest's field names, as "npc:id" and "object:id"
+---@return table set The NPCs and objects a quest's field names, as positive npcId and negative -objectId
 local function getHands(questId, field)
-    local hands, list = {}, ns.Database.getQuestField(questId, field) or {}
-    for _, npcId in ipairs(list[1] or {}) do
-        hands["npc:" .. npcId] = true
+    local hands = {}
+    local list = ns.Database.getQuestField(questId, field)
+    if not list then
+        return hands
     end
-    for _, objectId in ipairs(list[2] or {}) do
-        hands["object:" .. objectId] = true
+    if list[1] then
+        for _, npcId in ipairs(list[1]) do
+            hands[npcId] = true
+        end
+    end
+    if list[2] then
+        for _, objectId in ipairs(list[2]) do
+            hands[-objectId] = true
+        end
     end
     return hands
 end
@@ -138,36 +168,53 @@ local function addRequirement(requirements, id, threshold, questId)
         requirement = { thresholds = {}, questIds = {} }
         requirements[id] = requirement
     end
-    requirement.thresholds[#requirement.thresholds + 1] = threshold
-    requirement.questIds[#requirement.questIds + 1] = questId
+    local thresholds = requirement.thresholds
+    local hasThreshold = false
+    for index = 1, #thresholds do
+        if thresholds[index] == threshold then
+            hasThreshold = true
+            break
+        end
+    end
+    if not hasThreshold then
+        thresholds[#thresholds + 1] = threshold
+    end
+    local questIds = requirement.questIds
+    if questIds[#questIds] ~= questId then
+        questIds[#questIds + 1] = questId
+    end
 end
 
 local function addDependent(dependents, otherQuestId, questId)
     if type(otherQuestId) == "number" and otherQuestId ~= 0 then
-        appendTo(dependents, math.abs(otherQuestId), questId)
+        appendUnique(dependents, math.abs(otherQuestId), questId)
     end
 end
 
----Whose availability reads this quest's: for forgetting, when one of those changes, only the answers it bears on
----(Availability's forgetQuests).
-local function noteDependents(newIndex, questId)
+---Whose availability reads this quest's (dependents), and which quests this one opens (followUps), read in one pass
+---over PRE_QUEST_FIELDS so preQuestSingle and preQuestGroup are fetched once per quest.
+local function noteDependentsAndFollowUps(newIndex, questId)
     local get = ns.Database.getQuestField
     for _, field in ipairs(DEPENDENCY_FIELDS) do
         local value = get(questId, field)
         if type(value) == "table" then
+            local isPre = field == "preQuestSingle" or field == "preQuestGroup"
             for _, otherQuestId in ipairs(value) do
                 addDependent(newIndex.dependents, otherQuestId, questId)
+                if isPre then
+                    local preId = math.abs(otherQuestId)
+                    appendTo(newIndex.followUps, preId, questId)
+                    -- An earlier quest's other side of a choice stands in for it (isDoneOrChosenOther)
+                    local exclusives = get(preId, "exclusiveTo")
+                    if exclusives then
+                        for _, exclId in ipairs(exclusives) do
+                            appendUnique(newIndex.dependents, exclId, questId)
+                        end
+                    end
+                end
             end
         else
             addDependent(newIndex.dependents, value, questId)
-        end
-    end
-    -- An earlier quest's other side of a choice stands in for it (isDoneOrChosenOther): that one is read too
-    for _, field in ipairs(PRE_QUEST_FIELDS) do
-        for _, preQuestId in ipairs(get(questId, field) or {}) do
-            for _, otherQuestId in ipairs(get(math.abs(preQuestId), "exclusiveTo") or {}) do
-                appendTo(newIndex.dependents, otherQuestId, questId)
-            end
         end
     end
 end
@@ -217,27 +264,18 @@ local function noteDonationCandidate(newIndex, questId)
     end
 end
 
+---@return boolean isGuessed The dungeon's quests are worked out here: no source lists them (Database.getListedDungeonId)
+local function isGuessedDungeon(dungeonId)
+    local dungeon = ns.Database.getDungeon(dungeonId)
+    return not (dungeon and dungeon.hasListedQuests)
+end
+
 ---The steps done back to back with this one (getInstantStepsBefore), both ways.
 local function noteInstantSteps(newIndex, questId)
     for _, previousQuestId in ipairs(getInstantStepsBefore(questId)) do
         newIndex.instantStepAfter[previousQuestId] = questId
         newIndex.isInstantStep[questId] = newIndex.isInstantStep[questId] or previousQuestId
     end
-end
-
----The quests each one opens: read off every quest's prerequisites, so chains that fork are followed forward.
-local function noteFollowUps(newIndex, questId)
-    for _, field in ipairs(PRE_QUEST_FIELDS) do
-        for _, signedQuestId in ipairs(ns.Database.getQuestField(questId, field) or {}) do
-            appendTo(newIndex.followUps, math.abs(signedQuestId), questId)
-        end
-    end
-end
-
----@return boolean isGuessed The dungeon's quests are worked out here: no source lists them (Database.getListedDungeonId)
-local function isGuessedDungeon(dungeonId)
-    local dungeon = ns.Database.getDungeon(dungeonId)
-    return not (dungeon and dungeon.hasListedQuests)
 end
 
 ---A quest for a dungeon also counts for the dungeon, wherever its giver stands: one filed under the dungeon, or one
@@ -254,13 +292,14 @@ local function fileUnderDungeons(newIndex, questId)
     if not Availability.isForRun(questId) then
         return
     end
-    local dungeonZoneId = ns.Location.getQuestDungeonId(questId) or ns.Location.getObjectivesDungeonId(questId)
+    local objectivesDungeonIds = ns.Location.getObjectivesDungeonIds(questId)
+    local dungeonZoneId = ns.Location.getQuestDungeonId(questId, nil, true) or objectivesDungeonIds[1]
     if dungeonZoneId and isGuessedDungeon(dungeonZoneId) then
         appendTo(newIndex.forDungeon, dungeonZoneId, questId)
     end
     -- Kept apart: the quests really done in a dungeon, the ones counted for it; one done in two counts for both
-    -- (Location.getInsideDungeonIds)
-    for _, insideDungeonId in ipairs(ns.Location.getInsideDungeonIds(questId)) do
+    -- (Location.getInsideDungeonIds), reusing objectivesDungeonIds so objective spawns are scanned once
+    for _, insideDungeonId in ipairs(ns.Location.getInsideDungeonIds(questId, objectivesDungeonIds)) do
         if isGuessedDungeon(insideDungeonId) then
             appendTo(newIndex.inDungeon, insideDungeonId, questId)
         end
@@ -285,8 +324,11 @@ end
 
 ---A quest started by an item, with no giver: filed where the item is found, and where it is handed in.
 local function fileItemStart(newIndex, questId, starterPlaces)
+    if #starterPlaces > 0 then
+        return
+    end
     local itemSource = ns.Location.getStartItemSource(questId)
-    if itemSource and #starterPlaces == 0 then
+    if itemSource then
         addToZones(newIndex.startedInZone, itemSource.places, questId, newIndex.atEntrance)
         addToZones(newIndex.handedInZone, (ns.Location.getFinisherPlaces(questId)), questId)
     end
@@ -301,13 +343,12 @@ local function noteTakers(newIndex, questId)
 end
 
 local function addQuestToIndex(newIndex, questId)
-    noteDependents(newIndex, questId)
+    noteDependentsAndFollowUps(newIndex, questId)
     noteTakers(newIndex, questId)
     noteDropStarters(newIndex, questId)
     noteRequirements(newIndex, questId)
     noteDonationCandidate(newIndex, questId)
     noteInstantSteps(newIndex, questId)
-    noteFollowUps(newIndex, questId)
     local starterPlaces = ns.Location.getStarterPlaces(questId)
     addToZones(newIndex.startedInZone, starterPlaces, questId, newIndex.atEntrance)
     fileUnderDungeons(newIndex, questId)
@@ -328,55 +369,60 @@ function AvailabilityIndex.addToDungeon(newIndex, dungeonId, questId)
     end
 end
 
----A chain that leads into a dungeon belongs to the dungeon from its first quests on: every quest before a
----dungeon quest, down every branch of its prerequisites, and every quest after it counts for the dungeon too.
----The ones before remember which quest of the chain it is that goes in.
-local function addChainsToDungeons(newIndex)
-    newIndex.dungeonSteps = {}
-    for dungeonZoneId, questIds in pairs(newIndex.forDungeon) do
-        local steps, isListed = {}, {}
-        local dungeonQuestIds = {}
-        for _, questId in ipairs(questIds) do
-            isListed[questId] = true
-            steps[questId] = questId
-            dungeonQuestIds[#dungeonQuestIds + 1] = questId
-        end
-        local function addChainQuest(chainQuestId)
-            -- A prerequisite the database names but does not hold, such as 2955 before a Gnomeregan quest
-            if not isListed[chainQuestId] and ns.Database.getQuestField(chainQuestId, "name") then
-                isListed[chainQuestId] = true
-                questIds[#questIds + 1] = chainQuestId
-            end
-        end
-        for _, questId in ipairs(dungeonQuestIds) do
-            local earlierQuestIds, laterQuestIds = ns.Chain.getConnectedQuestIds(questId)
-            for _, earlierQuestId in ipairs(earlierQuestIds) do
-                addChainQuest(earlierQuestId)
-                steps[earlierQuestId] = steps[earlierQuestId] or questId
-            end
-            for _, laterQuestId in ipairs(laterQuestIds) do
-                addChainQuest(laterQuestId)
-            end
-        end
-        newIndex.dungeonSteps[dungeonZoneId] = steps
+---Builds dungeon chains for one dungeon (sliced across frames in finishIndex when a clock is available).
+local function addChainsToOneDungeon(newIndex, dungeonZoneId, questIds)
+    local steps, isListed = {}, {}
+    local dungeonQuestIds = {}
+    for _, questId in ipairs(questIds) do
+        isListed[questId] = true
+        steps[questId] = questId
+        dungeonQuestIds[#dungeonQuestIds + 1] = questId
     end
+    local function addChainQuest(chainQuestId)
+        -- A prerequisite the database names but does not hold, such as 2955 before a Gnomeregan quest
+        if not isListed[chainQuestId] and ns.Database.getQuestField(chainQuestId, "name") then
+            isListed[chainQuestId] = true
+            questIds[#questIds + 1] = chainQuestId
+        end
+    end
+    for _, questId in ipairs(dungeonQuestIds) do
+        local earlierQuestIds, laterQuestIds = ns.Chain.getConnectedQuestIds(questId)
+        for _, earlierQuestId in ipairs(earlierQuestIds) do
+            addChainQuest(earlierQuestId)
+            steps[earlierQuestId] = steps[earlierQuestId] or questId
+        end
+        for _, laterQuestId in ipairs(laterQuestIds) do
+            addChainQuest(laterQuestId)
+        end
+    end
+    newIndex.dungeonSteps[dungeonZoneId] = steps
 end
 
----Once every quest is in: what is read off all of them together (the city donations, the dungeons learned by
----playing, the chains into dungeons, each quest's dungeon).
-local function finishIndex(newIndex)
+---Once every quest is in: city donations, learned dungeons, and the dungeon chain list to finish.
+local function prepareFinish(newIndex)
     for _, candidate in pairs(newIndex.donationCandidates) do
-        for _, questId in ipairs(candidate.capitalCount >= MIN_DONATION_CAPITALS and candidate.questIds or {}) do
-            newIndex.isCityDonation[questId] = true
+        if candidate.capitalCount >= MIN_DONATION_CAPITALS then
+            for _, questId in ipairs(candidate.questIds) do
+                newIndex.isCityDonation[questId] = true
+            end
         end
     end
+    newIndex.donationCandidates = nil -- temporary build map: no longer needed once city donations are flagged
     -- The dungeons learned by playing, which the database does not know
     for _, dungeonId in ipairs(ns.LearnedDungeons.getAreaIds()) do
         for _, questId in ipairs(ns.LearnedDungeons.getQuestIds(dungeonId)) do
             AvailabilityIndex.addToDungeon(newIndex, dungeonId, questId)
         end
     end
-    addChainsToDungeons(newIndex)
+    newIndex.dungeonSteps = {}
+    local dungeonIds = {}
+    for dungeonZoneId in pairs(newIndex.forDungeon) do
+        dungeonIds[#dungeonIds + 1] = dungeonZoneId
+    end
+    return dungeonIds
+end
+
+local function finalizeDungeonLookup(newIndex)
     -- Each quest's dungeon, for a zone's list to say where it leads (the dungeon's own list has it all)
     newIndex.dungeonByQuestId = {}
     for dungeonId, questIds in pairs(newIndex.forDungeon) do
@@ -387,6 +433,14 @@ local function finishIndex(newIndex)
             end
         end
     end
+end
+
+local function finishIndex(newIndex)
+    local dungeonIds = prepareFinish(newIndex)
+    for _, dungeonZoneId in ipairs(dungeonIds) do
+        addChainsToOneDungeon(newIndex, dungeonZoneId, newIndex.forDungeon[dungeonZoneId])
+    end
+    finalizeDungeonLookup(newIndex)
 end
 
 local function createIndex()
@@ -458,6 +512,40 @@ function AvailabilityIndex.build(handleBuilt)
             end
         end
     end
+    local finishDungeonIds, finishPos = nil, 0
+    local stepFinish
+    local function runFinishSlice()
+        if not finishDungeonIds then
+            finishDungeonIds = prepareFinish(newIndex)
+        end
+        local started = debugprofilestop and debugprofilestop() or nil
+        local budget = getSliceBudget()
+        while finishPos < #finishDungeonIds do
+            finishPos = finishPos + 1
+            local dungeonZoneId = finishDungeonIds[finishPos]
+            addChainsToOneDungeon(newIndex, dungeonZoneId, newIndex.forDungeon[dungeonZoneId])
+            if started and debugprofilestop() - started >= budget then
+                return false
+            end
+        end
+        finalizeDungeonLookup(newIndex)
+        return true
+    end
+    stepFinish = function()
+        local isDone
+        if ns.Database.passThrough then
+            ns.Database.passThrough(function()
+                isDone = runFinishSlice()
+            end)
+        else
+            isDone = runFinishSlice()
+        end
+        if not isDone then
+            C_Timer.After(0, stepFinish)
+            return
+        end
+        handleBuilt(newIndex)
+    end
     step = function()
         -- Whole-DB scan passes through without filling Database.lua's 12k-entry cache.
         if ns.Database.passThrough then
@@ -469,7 +557,15 @@ function AvailabilityIndex.build(handleBuilt)
             C_Timer.After(0, step)
             return
         end
-        finishIndex(newIndex)
+        if C_Timer and C_Timer.After and debugprofilestop then
+            C_Timer.After(0, stepFinish)
+            return
+        end
+        if ns.Database.passThrough then
+            ns.Database.passThrough(finishIndex, newIndex)
+        else
+            finishIndex(newIndex)
+        end
         handleBuilt(newIndex)
     end
     step()

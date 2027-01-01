@@ -50,17 +50,23 @@ function QuestState.linkInChat(questId)
     return ns.insertChatLink(link)
 end
 
+local cachedKillPattern, cachedKillWords
+
 ---@return string[] words The words the game puts on kill objectives in the client's language, from its own
 ---string ("%2$d/%3$d %1$s slain" in English, "%1$s getötet: %2$d/%3$d" in German), with the English ones too
 function QuestState.getKillWords()
-    local killWords = { "slain", "killed" }
     local pattern = type(QUEST_MONSTERS_KILLED) == "string" and QUEST_MONSTERS_KILLED or ""
+    if cachedKillWords and cachedKillPattern == pattern then
+        return cachedKillWords
+    end
+    local killWords = { "slain", "killed" }
     for word in pattern:gsub("%%%d*%$?%a", " "):gmatch("[^%s%p%d]+") do
         word = word:lower()
         if word ~= "slain" and word ~= "killed" then
             killWords[#killWords + 1] = word
         end
     end
+    cachedKillPattern, cachedKillWords = pattern, killWords
     return killWords
 end
 
@@ -221,28 +227,30 @@ end
 
 local function readQuest(questId)
     local objectives = {}
-    local gameObjectives = C_QuestLog.GetQuestObjectives(questId) or {}
-    for _, objective in ipairs(gameObjectives) do
-        -- The line in the player's language, from a translation addon; the English stays for matching
-        local shownText = ns.QuestText.getObjective(
-            questId,
-            objective.text,
-            objective.numFulfilled,
-            objective.numRequired,
-            objective.type,
-            #gameObjectives
-        )
-        objectives[#objectives + 1] = {
-            label = QuestState.getObjectiveLabel(objective.text),
-            text = objective.text, -- as the game's own tooltips show it: "Kraul Guano: 3/12"
-            shownLabel = QuestState.getObjectiveLabel(shownText),
-            shownText = shownText,
-            type = objective.type,
-            isFinished = objective.finished == true,
-            fulfilled = objective.numFulfilled or 0,
-            required = objective.numRequired or 0,
-        }
-        objectives[#objectives].isWordsOnly = isWordsOnlyRow(questId, objectives[#objectives].label)
+    local gameObjectives = C_QuestLog.GetQuestObjectives(questId)
+    if gameObjectives then
+        for _, objective in ipairs(gameObjectives) do
+            -- The line in the player's language, from a translation addon; the English stays for matching
+            local shownText = ns.QuestText.getObjective(
+                questId,
+                objective.text,
+                objective.numFulfilled,
+                objective.numRequired,
+                objective.type,
+                #gameObjectives
+            )
+            objectives[#objectives + 1] = {
+                label = QuestState.getObjectiveLabel(objective.text),
+                text = objective.text, -- as the game's own tooltips show it: "Kraul Guano: 3/12"
+                shownLabel = QuestState.getObjectiveLabel(shownText),
+                shownText = shownText,
+                type = objective.type,
+                isFinished = objective.finished == true,
+                fulfilled = objective.numFulfilled or 0,
+                required = objective.numRequired or 0,
+            }
+            objectives[#objectives].isWordsOnly = isWordsOnlyRow(questId, objectives[#objectives].label)
+        end
     end
     local level = C_QuestLog.GetQuestDifficultyLevel and C_QuestLog.GetQuestDifficultyLevel(questId)
     local englishTitle = C_QuestLog.GetTitleForQuestID(questId)
@@ -284,11 +292,13 @@ end
 ---is kept while it stands.
 function QuestState.getProgressKey(quest)
     local parts = { quest.isComplete and "c" or "o", QuestState.isFailed(quest.questId) and "f" or "" }
-    for _, objective in ipairs(quest.objectives or {}) do
-        parts[#parts + 1] = tostring(objective.fulfilled)
-            .. "/"
-            .. tostring(objective.required)
-            .. (objective.isFinished and "+" or "-")
+    if quest.objectives then
+        for _, objective in ipairs(quest.objectives) do
+            parts[#parts + 1] = tostring(objective.fulfilled)
+                .. "/"
+                .. tostring(objective.required)
+                .. (objective.isFinished and "+" or "-")
+        end
     end
     return table.concat(parts, ":")
 end
@@ -385,14 +395,16 @@ end
 
 local function undoProgressWatches()
     isWatchCheckQueued = false
-    local now = GetTime and GetTime() or 0
     local watched = readWatchedSet()
-    for questId in pairs(knownWatched and watched or {}) do
-        local isProgress = progressedAt[questId] and now - progressedAt[questId] <= PROGRESS_SECONDS
-        local isJustTaken = acceptedAt[questId] and now - acceptedAt[questId] <= ACCEPT_SECONDS
-        if ns.settings.shouldKeepUntracked and not knownWatched[questId] and isProgress and not isJustTaken then
-            C_QuestLog.RemoveQuestWatch(questId)
-            watched[questId] = nil
+    if knownWatched and ns.settings.shouldKeepUntracked then
+        local now = GetTime and GetTime() or 0
+        for questId in pairs(watched) do
+            local isProgress = progressedAt[questId] and now - progressedAt[questId] <= PROGRESS_SECONDS
+            local isJustTaken = acceptedAt[questId] and now - acceptedAt[questId] <= ACCEPT_SECONDS
+            if not knownWatched[questId] and isProgress and not isJustTaken then
+                C_QuestLog.RemoveQuestWatch(questId)
+                watched[questId] = nil
+            end
         end
     end
     knownWatched = watched
@@ -893,34 +905,47 @@ function QuestState.getWatchNumbers()
     return numbers
 end
 
+local sigParts = {} -- reused scratch array for getLogSignature
+
 ---@return string signature Everything about the quest log that the windows draw: its quests and headers in order, each
 ---quest's title, done or failed, objective texts (with their counts) and its usable item. The same text means the
 ---log looks the same, so a QUEST_LOG_UPDATE that changed nothing (it comes with many a kill and loot) need not redraw.
 function QuestState.getLogSignature()
-    local parts = {}
+    local count = 0
     for index = 1, C_QuestLog.GetNumQuestLogEntries() or 0 do
         local info = C_QuestLog.GetInfo(index)
         local questId = info and not info.isHeader and info.questID
         if questId and questId > 0 then
-            parts[#parts + 1] = string.format(
-                "%d:%s:%s:%s",
-                questId,
-                tostring(C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(questId)),
-                tostring(C_QuestLog.IsComplete and C_QuestLog.IsComplete(questId)),
-                tostring(C_QuestLog.IsFailed and C_QuestLog.IsFailed(questId))
-            )
-            for _, objective in ipairs(C_QuestLog.GetQuestObjectives(questId) or {}) do
-                parts[#parts + 1] = tostring(objective.text) .. (objective.finished and "+" or "-")
+            count = count + 1
+            sigParts[count] = questId
+                .. ":"
+                .. tostring(C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(questId))
+                .. ":"
+                .. (C_QuestLog.IsComplete and C_QuestLog.IsComplete(questId) and "1" or "0")
+                .. ":"
+                .. (C_QuestLog.IsFailed and C_QuestLog.IsFailed(questId) and "1" or "0")
+            local objectives = C_QuestLog.GetQuestObjectives(questId)
+            if objectives then
+                for objIndex = 1, #objectives do
+                    local objective = objectives[objIndex]
+                    count = count + 1
+                    sigParts[count] = tostring(objective.text) .. (objective.finished and "+" or "-")
+                end
             end
             if GetQuestLogSpecialItemInfo then
                 local link, _, charges = GetQuestLogSpecialItemInfo(index)
-                parts[#parts + 1] = tostring(link) .. "x" .. tostring(charges)
+                count = count + 1
+                sigParts[count] = tostring(link) .. "x" .. tostring(charges)
             end
         elseif info then
-            parts[#parts + 1] = "#" .. tostring(info.title)
+            count = count + 1
+            sigParts[count] = "#" .. tostring(info.title)
         end
     end
-    return table.concat(parts, "|")
+    for clear = #sigParts, count + 1, -1 do
+        sigParts[clear] = nil
+    end
+    return table.concat(sigParts, "|")
 end
 
 -- The items whose number in the bags something drawn depends on (a quest's usable item, a world drop that starts a
@@ -993,10 +1018,14 @@ ns.registerModule({
     },
     -- The game's "no such quest" answers hold for its own build only
     prune = function()
+        local notInGame = ns.settings.questsNotInGame
+        if not notInGame then
+            return
+        end
         local build = QuestState.getBuild()
-        for savedBuild in pairs(ns.settings.questsNotInGame or {}) do
+        for savedBuild in pairs(notInGame) do
             if savedBuild ~= build then
-                ns.settings.questsNotInGame[savedBuild] = nil
+                notInGame[savedBuild] = nil
             end
         end
     end,

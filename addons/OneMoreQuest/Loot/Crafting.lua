@@ -32,12 +32,24 @@ function Crafting.getProfessionName(skillLineId)
     return name and ns.L(name) or nil
 end
 
+local PACK_SHIFT = 1000 -- CraftedItems packs skillLine * 1000 + minSkill (minSkill is 0..999)
+
+---@return boolean isCrafted True when a profession makes the item (zero allocation)
+function Crafting.isCrafted(itemId)
+    return itemId ~= nil and ns.CraftedItems ~= nil and ns.CraftedItems[itemId] ~= nil
+end
+
 ---@return { skillLineId: number, rank: number? }? recipe What makes the item: its profession, and the skill the
 ---recipe needs when the game's data says (nil when it does not); nil for an item no profession makes
 function Crafting.getRecipe(itemId)
     local row = itemId and ns.CraftedItems and ns.CraftedItems[itemId]
     if not row then
         return nil
+    end
+    if type(row) == "number" then
+        local skillLineId = math.floor(row / PACK_SHIFT)
+        local rank = row - skillLineId * PACK_SHIFT
+        return { skillLineId = skillLineId, rank = rank > 0 and rank or nil }
     end
     return { skillLineId = row[1], rank = row[2] > 0 and row[2] or nil }
 end

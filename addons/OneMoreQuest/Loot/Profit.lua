@@ -10,6 +10,20 @@ local MAX_LISTED_DROPS = 5
 
 local mobValueByNpcId = {}
 
+local function isDropBefore(first, second)
+    if first.expected ~= second.expected then
+        return first.expected > second.expected
+    end
+    return first.itemId < second.itemId
+end
+
+local function isMobBefore(first, second)
+    if first.lootValue ~= second.lootValue then
+        return first.lootValue > second.lootValue
+    end
+    return first.npcId < second.npcId
+end
+
 ---Expected sale value of everything one kill drops, quest-only items left out.
 ---@return { perKill: number, drops: table[], source: string, isPending: boolean }? mobValue nil without loot data
 local function getMobValue(npcId)
@@ -37,12 +51,7 @@ local function getMobValue(npcId)
             end
         end
     end
-    table.sort(mobValue.drops, function(first, second)
-        if first.expected ~= second.expected then
-            return first.expected > second.expected
-        end
-        return first.itemId < second.itemId
-    end)
+    table.sort(mobValue.drops, isDropBefore)
     for index = #mobValue.drops, MAX_LISTED_DROPS + 1, -1 do
         mobValue.drops[index] = nil
     end
@@ -174,12 +183,7 @@ function Profit.compose(questId)
         lootValue = lootValue + mob.lootValue
         totalKills = totalKills + kills
     end
-    table.sort(mobs, function(first, second)
-        if first.lootValue ~= second.lootValue then
-            return first.lootValue > second.lootValue
-        end
-        return first.npcId < second.npcId
-    end)
+    table.sort(mobs, isMobBefore)
 
     return {
         questId = questId,
@@ -221,12 +225,13 @@ function Profit.get(questId)
 end
 
 local TILDE = "Interface\\AddOns\\" .. addonName .. "\\Media\\Tilde"
+local DEFAULT_ESTIMATE_COLOR = { 0.85, 0.81, 0.66 }
 
 ---@return string sign The estimate sign "~" as a small picture on the text's middle line, for any estimate;
 ---the font's own sits high, above the numbers
 ---@param color number[]? Its colour, to match the text it stands in; a pale tan by default
 function Profit.formatEstimateSign(color)
-    color = color or { 0.85, 0.81, 0.66 }
+    color = color or DEFAULT_ESTIMATE_COLOR
     return string.format(
         "|T%s:8:12:0:0:32:16:0:32:0:16:%d:%d:%d|t",
         TILDE,

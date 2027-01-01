@@ -13,7 +13,8 @@ local isCreated = false
 
 -- While the world map's marks are worked out on a map another addon joins its neighbours onto (OpenMap): how it
 -- places points, and the part of the map in view (MapPins.setView)
-local currentView ---@type { view: MapView, bounds: { left: number, top: number, right: number, bottom: number } }?
+local currentView ---@type { view: MapView, bounds: { left: number, top: number, right: number, bottom: number }, zones: table?, key: string? }?
+local viewSlot = {} -- reused table for currentView so setView allocates nothing on repeated frames
 local getViewProjection -- (below, with getMapPosition)
 
 ---For the marks being worked out now: the other addon's view of the map and what of it is in view, or nil for
@@ -21,7 +22,18 @@ local getViewProjection -- (below, with getMapPosition)
 ---@param zones table<number, boolean>? The zones (uiMapIds) reaching into the view: their places are all taken, so a
 ---quest's marks (the middle of its spawns, its largest area) stay where they are as the view's edge moves over them
 function MapPins.setView(view, bounds, zones)
-    currentView = view and bounds and { view = view, bounds = bounds, zones = zones } or nil
+    if not (view and bounds) then
+        currentView = nil
+        return
+    end
+    if currentView and currentView.view == view and currentView.bounds == bounds and currentView.zones == zones then
+        return
+    end
+    if viewSlot.zones ~= zones then
+        viewSlot.key = nil
+    end
+    viewSlot.view, viewSlot.bounds, viewSlot.zones = view, bounds, zones
+    currentView = viewSlot
 end
 
 ---@return string? key The view the marks are being worked out for, as one text: the same text, the same view (the
@@ -80,8 +92,9 @@ end
 ---The part of a map's canvas in view: its scroll frame's edges as fractions of the canvas, widened by a margin
 ---on each side so that a little panning finds the marks already there.
 ---@param margin number? Of the view's own width and height on each side
+---@param out table? Optional scratch table to fill in place (avoids per-call allocation)
 ---@return { left: number, top: number, right: number, bottom: number }? bounds
-function MapPins.getVisibleBounds(map, margin)
+function MapPins.getVisibleBounds(map, margin, out)
     local container, canvas = map and map.ScrollContainer, map and map.GetCanvas and map:GetCanvas()
     if type(container) ~= "table" or not canvas or not container.GetLeft then
         return nil
@@ -106,7 +119,9 @@ function MapPins.getVisibleBounds(map, margin)
     local top = (canvasTop * canvasScale - containerTop * containerScale) / height
     local bottom = (canvasTop * canvasScale - containerBottom * containerScale) / height
     local extraX, extraY = (right - left) * (margin or 0), (bottom - top) * (margin or 0)
-    return { left = left - extraX, top = top - extraY, right = right + extraX, bottom = bottom + extraY }
+    local bounds = out or {}
+    bounds.left, bounds.top, bounds.right, bounds.bottom = left - extraX, top - extraY, right + extraX, bottom + extraY
+    return bounds
 end
 
 ---Where a place falls on a map, as fractions of its width and height.
@@ -400,12 +415,14 @@ local function getHoverKey()
         .. tostring(Log.getHighlightedAvailableQuestId and Log.getHighlightedAvailableQuestId())
 end
 
----@return string view The map's size and zoom: the marks are laid out for them
-local function getWorldMapViewKey()
+---@return number widthKey, number heightKey, number scaleKey The map's size and zoom as quantized scalars (no string alloc)
+local function readWorldMapView()
     local map = WorldMapFrame
     local canvas = map.GetCanvas and map:GetCanvas()
     local scale = map.GetCanvasScale and map:GetCanvasScale() or 0
-    return string.format("%.1f:%.1f:%.4f", canvas and canvas:GetWidth() or 0, canvas and canvas:GetHeight() or 0, scale)
+    return math.floor((canvas and canvas:GetWidth() or 0) * 10 + 0.5),
+        math.floor((canvas and canvas:GetHeight() or 0) * 10 + 0.5),
+        math.floor(scale * 10000 + 0.5)
 end
 
 ---@return boolean isCurrent The marks on the world map are what it would draw now. That includes the quest they show
@@ -413,12 +430,11 @@ end
 ---quest in focus (Log.setDocked), which may be another
 local function isWorldMapCurrent()
     local drawn = drawnWorldMap
-    if
-        isWorldMapStale
-        or not drawn
-        or drawn.mapId ~= WorldMapFrame:GetMapID()
-        or drawn.view ~= getWorldMapViewKey()
-    then
+    if isWorldMapStale or not drawn or drawn.mapId ~= WorldMapFrame:GetMapID() then
+        return false
+    end
+    local viewW, viewH, viewScale = readWorldMapView()
+    if drawn.viewW ~= viewW or drawn.viewH ~= viewH or drawn.viewScale ~= viewScale then
         return false
     end
     if MapPins.getDataKey() ~= drawnDataKey or getHoverKey() ~= drawnHoverKey then
@@ -433,6 +449,17 @@ local function isWorldMapCurrent()
             < STALE_AFTER_YARDS
 end
 
+local function checkWorldMapShown()
+    if not WorldMapFrame:IsShown() then
+        return
+    end
+    if isWorldMapCurrent() then
+        ns.Timing.noteCause("map marks", "kept from the last opening")
+        return
+    end
+    MapPins.queueRefresh()
+end
+
 ---The world map opened: its marks are drawn only when they are not what it would show now.
 function MapPins.handleWorldMapShown()
     if ns.MapMarksWorld.isOn() then
@@ -443,16 +470,7 @@ function MapPins.handleWorldMapShown()
         return
     end
     -- Looked at once the map has laid itself out (its size, another addon's view), as a drawing would wait
-    C_Timer.After(REFRESH_DELAY_SECONDS, function()
-        if not WorldMapFrame:IsShown() then
-            return
-        end
-        if isWorldMapCurrent() then
-            ns.Timing.noteCause("map marks", "kept from the last opening")
-            return
-        end
-        MapPins.queueRefresh()
-    end)
+    C_Timer.After(REFRESH_DELAY_SECONDS, checkWorldMapShown)
 end
 
 -- A quest hovered in the quest window's list stands out on the map. The mouse crosses many rows on its way: the map
@@ -536,6 +554,10 @@ local function silenceNewPins(template)
     end
 end
 
+local function runCheckPins()
+    ns.Timing.measure("other addons' pins checked", checkPins)
+end
+
 local function handleBuiltInPin(_, template)
     if isBuiltInTemplate[template] and shouldHideBuiltIn() and shouldSilenceTemplate(template) then
         ns.Timing.measure("game's markers hidden", pcall, silenceNewPins, template)
@@ -545,9 +567,7 @@ local function handleBuiltInPin(_, template)
     lastPinAt = GetTime and GetTime() or 0
     if not isPinCheckQueued and C_Timer then
         isPinCheckQueued = true
-        C_Timer.After(PIN_SETTLE_SECONDS, function()
-            ns.Timing.measure("other addons' pins checked", checkPins)
-        end)
+        C_Timer.After(PIN_SETTLE_SECONDS, runCheckPins)
     end
 end
 
@@ -625,8 +645,14 @@ function MapPins.refresh(isZoomOnly, isMapSwap)
     drawnEntranceKey = getEntranceKey()
     lastDrawnAt = GetTime and GetTime() or 0
     isWorldMapStale = false
-    drawnWorldMap =
-        { mapId = WorldMapFrame:GetMapID(), view = getWorldMapViewKey(), position = ns.Geometry.getPlayerPosition() }
+    local viewW, viewH, viewScale = readWorldMapView()
+    drawnWorldMap = {
+        mapId = WorldMapFrame:GetMapID(),
+        viewW = viewW,
+        viewH = viewH,
+        viewScale = viewScale,
+        position = ns.Geometry.getPlayerPosition(),
+    }
     drawnHoverKey = getHoverKey()
 end
 
@@ -649,6 +675,12 @@ end
 
 local isQueuedForSwapOnly = false -- the refresh queued was asked for by a map coming underneath, and nothing else
 
+local function runQueuedRefresh()
+    local isSwapOnly = isQueuedForSwapOnly
+    isRefreshQueued, isQueuedForSwapOnly = false, false
+    MapPins.refresh(nil, isSwapOnly)
+end
+
 ---@param isMapSwap boolean? (true itself, nothing else: this is also a hook's and an event's handler) Asked for only
 ---because another map came underneath the view: MapPins.refresh
 function MapPins.queueRefresh(isMapSwap)
@@ -660,14 +692,17 @@ function MapPins.queueRefresh(isMapSwap)
         return
     end
     isRefreshQueued, isQueuedForSwapOnly = true, isMapSwap == true
-    C_Timer.After(REFRESH_DELAY_SECONDS, function()
-        local isSwapOnly = isQueuedForSwapOnly
-        isRefreshQueued, isQueuedForSwapOnly = false, false
-        MapPins.refresh(nil, isSwapOnly)
-    end)
+    C_Timer.After(REFRESH_DELAY_SECONDS, runQueuedRefresh)
 end
 
 local isRearrangeQueued = false
+
+local function runQueuedRearrange()
+    isRearrangeQueued = false
+    if not isRefreshQueued then
+        MapPins.refresh(drawnDataKey ~= nil and MapPins.getDataKey() == drawnDataKey)
+    end
+end
 
 ---The world map's zoom settled at another size (with the kept drawing, which shows the areas and spawn marks of the
 ---new zoom by itself): its quests' marks are laid out again for it, as they were worked out at the last drawing.
@@ -677,22 +712,19 @@ function MapPins.queueRearrange()
         return
     end
     isRearrangeQueued = true
-    C_Timer.After(REFRESH_DELAY_SECONDS, function()
-        isRearrangeQueued = false
-        if not isRefreshQueued then
-            MapPins.refresh(drawnDataKey ~= nil and MapPins.getDataKey() == drawnDataKey)
-        end
-    end)
+    C_Timer.After(REFRESH_DELAY_SECONDS, runQueuedRearrange)
 end
 
 local VIEW_MARGIN = 0.5 -- the marks reach this far past the view on each side (of its width and height), so panning finds them there
 
 MapPins.VIEW_MARGIN = VIEW_MARGIN
 
+local isWithinScratch = {}
+
 ---@return boolean isWithin What a map shows now lies inside some bounds of it (each a share of the map: what was drawn
 ---for, say); false too where the map cannot say what it shows
 function MapPins.isViewWithin(map, bounds)
-    local visible = MapPins.getVisibleBounds(map, 0)
+    local visible = MapPins.getVisibleBounds(map, 0, isWithinScratch)
     return visible ~= nil
         and visible.left >= bounds.left
         and visible.right <= bounds.right
@@ -752,6 +784,26 @@ local function isViewCovered()
     return MapPins.isViewWithin(map, drawnBounds)
 end
 
+local function checkSettledRefresh()
+    local waited = (GetTime and GetTime() or 0) - lastZoomAt
+    if waited < settleSeconds - 0.01 then
+        C_Timer.After(math.max(0.01, settleSeconds - waited), checkSettledRefresh)
+        return
+    end
+    local isFull = isSettledFull
+    isSettledCheckPending, isSettledFull = false, false
+    -- Drawn since the view last moved (the map opening draws as it settles), for what it shows now: no need
+    -- (the marks catch up with the zoom instead, MapMarks' OnUpdate, if they have not)
+    if lastDrawnAt >= lastZoomAt and isViewCovered() then
+        return
+    end
+    if isFull then
+        MapPins.queueRefresh()
+    else
+        MapPins.queueRearrange()
+    end
+end
+
 ---@param isZoomOnly boolean? Asked for by a zoom alone (MapMarks' OnUpdate): the marks are laid out again as they
 ---were worked out (MapPins.queueRearrange), unless a pan asks for a full drawing meanwhile
 ---@param movedAt number? When the view last moved (GetTime), if not just now: the wait counts from then
@@ -762,23 +814,11 @@ function MapPins.queueSettledRefresh(isZoomOnly, movedAt)
     if not isZoomOnly then
         isSettledFull = true
     end
+    if isSettledCheckPending then
+        return
+    end
     isSettledCheckPending = true
-    C_Timer.After(math.max(0.01, settleSeconds - (now - lastZoomAt)), function()
-        if (GetTime and GetTime() or 0) - lastZoomAt >= settleSeconds - 0.01 then
-            local isFull = isSettledFull
-            isSettledCheckPending, isSettledFull = false, false
-            -- Drawn since the view last moved (the map opening draws as it settles), for what it shows now: no need
-            -- (the marks catch up with the zoom instead, MapMarks' OnUpdate, if they have not)
-            if lastDrawnAt >= lastZoomAt and isViewCovered() then
-                return
-            end
-            if isFull then
-                MapPins.queueRefresh()
-            else
-                MapPins.queueRearrange()
-            end
-        end
-    end)
+    C_Timer.After(math.max(0.01, settleSeconds - (now - lastZoomAt)), checkSettledRefresh)
 end
 
 ---Follows the world map: a new zone, a zoom step, or the map opening redraws the pins.
@@ -816,13 +856,19 @@ function MapPins.create()
     MapPins.applyGameFilter()
     ns.Availability.prepare(MapPins.queueRefresh)
     hookZoneMap()
-    local loadWatcher = CreateFrame("Frame")
-    loadWatcher:RegisterEvent("ADDON_LOADED")
-    loadWatcher:SetScript("OnEvent", function(_, _, name)
-        if name == "Blizzard_BattlefieldMap" then
-            hookZoneMap()
-        end
-    end)
+    if not isZoneMapHooked then
+        local loadWatcher = CreateFrame("Frame")
+        loadWatcher:RegisterEvent("ADDON_LOADED")
+        loadWatcher:SetScript("OnEvent", function(self, _, name)
+            if name == "Blizzard_BattlefieldMap" then
+                hookZoneMap()
+                if isZoneMapHooked then
+                    self:UnregisterEvent("ADDON_LOADED")
+                    self:SetScript("OnEvent", nil)
+                end
+            end
+        end)
+    end
 end
 
 ns.on("FOCUS_CHANGED", function()

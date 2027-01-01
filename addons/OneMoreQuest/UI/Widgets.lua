@@ -98,11 +98,21 @@ local Remembered = {}
 local UNSET = {} -- "not known": equal to no value a caller can give
 local ART_TEXTURE, ART_ATLAS, ART_COLOR = 1, 2, 3
 local measureGeneration = 0 -- raised when every text's kept size is to be measured again (Widgets.forgetMeasures)
+-- Each font's file, size and flags, cached until fonts or scale change (Widgets.forgetMeasures)
+local fontDetails = {}
 
 ---Every kept text size is measured again when next asked for: the fonts changed (another language), or the size
 ---things are drawn at (the game's UI scale, a window's own).
 function Widgets.forgetMeasures()
     measureGeneration = measureGeneration + 1
+    for fontObject in pairs(fontDetails) do
+        fontDetails[fontObject] = nil
+    end
+end
+
+---@return number generation Incremented whenever fonts or UI scale change (for external text width caches)
+function Widgets.getMeasureGeneration()
+    return measureGeneration
 end
 
 function Remembered.Show(self)
@@ -305,12 +315,9 @@ local function forgetPictureLook(self)
     self.omqCoordCount, self.omqTintCount, self.omqDesaturated = nil, nil, nil
 end
 
-function Remembered.SetTexture(self, ...)
-    local count = select("#", ...)
-    local first, second, third, fourth = ...
+function Remembered.SetTexture(self, first, second, third, fourth)
     if
         self.omqArt == ART_TEXTURE
-        and self.omqArtCount == count
         and self.omqArt1 == first
         and self.omqArt2 == second
         and self.omqArt3 == third
@@ -318,18 +325,14 @@ function Remembered.SetTexture(self, ...)
     then
         return
     end
-    self.omqArt, self.omqArtCount, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 =
-        ART_TEXTURE, count, first, second, third, fourth
+    self.omqArt, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 = ART_TEXTURE, first, second, third, fourth
     forgetPictureLook(self)
-    return self.omqRaw.SetTexture(self, ...)
+    return self.omqRaw.SetTexture(self, first, second, third, fourth)
 end
 
-function Remembered.SetColorTexture(self, ...)
-    local count = select("#", ...)
-    local red, green, blue, alpha = ...
+function Remembered.SetColorTexture(self, red, green, blue, alpha)
     if
         self.omqArt == ART_COLOR
-        and self.omqArtCount == count
         and self.omqArt1 == red
         and self.omqArt2 == green
         and self.omqArt3 == blue
@@ -337,33 +340,31 @@ function Remembered.SetColorTexture(self, ...)
     then
         return
     end
-    self.omqArt, self.omqArtCount, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 =
-        ART_COLOR, count, red, green, blue, alpha
+    self.omqArt, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 = ART_COLOR, red, green, blue, alpha
     forgetPictureLook(self)
-    return self.omqRaw.SetColorTexture(self, ...)
+    if alpha == nil then
+        return self.omqRaw.SetColorTexture(self, red, green, blue)
+    end
+    return self.omqRaw.SetColorTexture(self, red, green, blue, alpha)
 end
 
-function Remembered.SetAtlas(self, ...)
-    local count = select("#", ...)
-    local atlas, useAtlasSize, third, fourth = ...
+function Remembered.SetAtlas(self, atlas, useAtlasSize, third, fourth)
     if
         self.omqArt == ART_ATLAS
         and self.omqAtlas == atlas
-        and self.omqArtCount == count
         and self.omqArt2 == useAtlasSize
         and self.omqArt3 == third
         and self.omqArt4 == fourth
     then
         return
     end
-    self.omqArt, self.omqArtCount, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 =
-        ART_ATLAS, count, atlas, useAtlasSize, third, fourth
+    self.omqArt, self.omqArt1, self.omqArt2, self.omqArt3, self.omqArt4 = ART_ATLAS, atlas, useAtlasSize, third, fourth
     forgetPictureLook(self)
     self.omqAtlas = atlas
     if useAtlasSize then
         self.omqWidth, self.omqHeight = nil, nil -- asked to, the atlas brings its own size
     end
-    return self.omqRaw.SetAtlas(self, ...)
+    return self.omqRaw.SetAtlas(self, atlas, useAtlasSize, third, fourth)
 end
 
 function Remembered.SetTexCoord(self, ...)
@@ -470,7 +471,7 @@ end
 -- lets go of everything a font brings with it (its colour and alignment), and of the font Widgets.setTextFont keeps.
 local function forgetFontLook(self)
     self.omqLookFont = nil
-    self.omqColorCount, self.omqTintCount, self.omqJustifyH, self.omqJustifyV = nil, nil, nil, nil
+    self.omqHasColor, self.omqTintCount, self.omqJustifyH, self.omqJustifyV = nil, nil, nil, nil
     self.omqStringWidth, self.omqStringHeight = nil, nil
 end
 
@@ -498,21 +499,22 @@ function Remembered.SetFormattedText(self, ...)
     return self.omqRaw.SetFormattedText(self, ...)
 end
 
-function Remembered.SetTextColor(self, ...)
-    local count = select("#", ...)
-    local red, green, blue, alpha = ...
+function Remembered.SetTextColor(self, red, green, blue, alpha)
     if
-        self.omqColorCount == count
-        and self.omqColor1 == red
+        self.omqColor1 == red
         and self.omqColor2 == green
         and self.omqColor3 == blue
         and self.omqColor4 == alpha
+        and self.omqHasColor
     then
         return
     end
-    self.omqColorCount, self.omqColor1, self.omqColor2, self.omqColor3, self.omqColor4 = count, red, green, blue, alpha
+    self.omqHasColor, self.omqColor1, self.omqColor2, self.omqColor3, self.omqColor4 = true, red, green, blue, alpha
     self.omqTintCount = nil
-    return self.omqRaw.SetTextColor(self, ...)
+    if alpha == nil then
+        return self.omqRaw.SetTextColor(self, red, green, blue)
+    end
+    return self.omqRaw.SetTextColor(self, red, green, blue, alpha)
 end
 
 function Remembered.SetWordWrap(self, isWrapped)
@@ -1016,15 +1018,25 @@ local function getDifficultyKind(level)
     return "trivial"
 end
 
+local difficultyColors = {} -- [kind] = { r, g, b }: reused so quest lists and tracker redraws allocate no tables
+
 ---@return number[] color A quest level's colour as the game's quest log gives it: grey exactly when the quest is
 ---low-level, the same rule that leaves low-level quests out of the Available list (Availability.getTrivialGap)
 function Widgets.getDifficultyColor(level)
-    local color = type(QuestDifficultyColors) == "table" and QuestDifficultyColors[getDifficultyKind(level)]
+    local kind = getDifficultyKind(level)
+    local color = type(QuestDifficultyColors) == "table" and QuestDifficultyColors[kind]
     if not color and GetQuestDifficultyColor then
         color = GetQuestDifficultyColor(level)
     end
     if color then
-        return { color.r, color.g, color.b }
+        local cached = difficultyColors[kind]
+        if not cached then
+            cached = { color.r, color.g, color.b }
+            difficultyColors[kind] = cached
+        elseif cached[1] ~= color.r or cached[2] ~= color.g or cached[3] ~= color.b then
+            cached[1], cached[2], cached[3] = color.r, color.g, color.b
+        end
+        return cached
     end
     return Widgets.COLORS.gold
 end
@@ -1230,10 +1242,23 @@ end
 ---@param faceSize number The face's size; the ring goes round it (Widgets.getPortraitSize)
 function Widgets.setPortrait(frame, member, faceSize)
     frame.member = member
+    local state = member.status.state
+    local isOnQuest = state == "has"
+    local share = isOnQuest and member.share or nil
+    if
+        frame.omqPortraitUnit == member.unit
+        and frame.omqPortraitName == member.name
+        and frame.omqPortraitState == state
+        and frame.omqPortraitShare == share
+        and frame.omqPortraitSize == faceSize
+    then
+        frame:Show()
+        return
+    end
+    frame.omqPortraitUnit, frame.omqPortraitName, frame.omqPortraitState, frame.omqPortraitShare, frame.omqPortraitSize =
+        member.unit, member.name, state, share, faceSize
     local size = Widgets.getPortraitSize(faceSize)
     frame:SetSize(size, size)
-    local isOnQuest = member.status.state == "has"
-    local share = isOnQuest and member.share or nil
     placeOnPortrait(frame, frame.edge, size)
     frame.edge:SetColorTexture(0, 0, 0, 1)
     placeOnPortrait(frame, frame.track, size - 2)
@@ -1244,7 +1269,7 @@ function Widgets.setPortrait(frame, member, faceSize)
     ns.Party.setPortrait(frame.face, member.unit)
     frame.face:SetDesaturated(not isOnQuest)
     frame.face:SetAlpha(isOnQuest and 1 or 0.75)
-    local badgeName = member.status.state
+    local badgeName = state
     if isOnQuest then
         badgeName = share == 1 and "ready" or share == nil and "unknown" or nil
     end
@@ -1430,15 +1455,11 @@ local function createButton(canvas)
     return created
 end
 
--- Each font's file, size and flags, asked of the game once a drawing (every text of a drawing asked again)
-local fontDetails = {}
-
 ---Starts a new drawing; everything from the previous one is reused.
 function Canvas:clear()
     for _, pool in pairs(self.pools) do
         pool.usedCount = 0
     end
-    fontDetails = {}
     -- Texts' sizes are kept from one drawing to the next (Widgets.remember), for the scale they were measured at
     local scale = self.content.GetEffectiveScale and self.content:GetEffectiveScale()
     if type(scale) == "number" and scale ~= self.measuredScale then
@@ -1447,10 +1468,7 @@ function Canvas:clear()
     end
 end
 
----A text, its top left corner at x, y; it wraps at options.width unless single-line.
----@param options { width: number?, font: string?, fontSize: number?, color: number[]?, justify: string?, isSingleLine: boolean?, spacing: number? }?
----@return number height, number width Of the text as drawn (then the text itself, to change until the next drawing)
-function Canvas:addText(text, x, y, options)
+local function placeText(self, text, x, y, options)
     options = options or NO_OPTIONS
     local fontString = acquire(self.pools.texts, createText, self)
     local fontObject = Widgets.getFont(options.font or "GameFontHighlightSmall")
@@ -1474,6 +1492,18 @@ function Canvas:addText(text, x, y, options)
     fontString:SetText(text)
     Widgets.setColor(fontString, options.color or Widgets.COLORS.white)
     Widgets.place(fontString, "TOPLEFT", self.content, "TOPLEFT", x, -y)
+    return fontString
+end
+
+---A text, its top left corner at x, y; it wraps at options.width unless single-line. Pass noMeasure = true when the
+---drawn height and width are not needed (fixed-height rows and labels) to skip GetStringHeight/GetStringWidth.
+---@param options { width: number?, font: string?, fontSize: number?, color: number[]?, justify: string?, isSingleLine: boolean?, spacing: number?, noMeasure: boolean? }?
+---@return number? height, number? width Of the text as drawn (then the text itself, to change until the next drawing)
+function Canvas:addText(text, x, y, options)
+    local fontString = placeText(self, text, x, y, options)
+    if options and options.noMeasure then
+        return nil, nil, fontString
+    end
     local height = fontString:GetStringHeight() or DEFAULT_LINE_HEIGHT
     local width = fontString:GetStringWidth() or (#tostring(text) * DEFAULT_CHARACTER_WIDTH)
     return height, width, fontString -- the text itself, to change while it is shown, until the next drawing
@@ -1826,22 +1856,35 @@ end
 function Canvas:finish(height)
     for _, pool in pairs(self.pools) do
         for index = pool.usedCount + 1, #pool do
-            pool[index]:Hide()
+            local item = pool[index]
+            if item:IsShown() then
+                item:Hide()
+                if item.ClearAllPoints then
+                    item:ClearAllPoints()
+                end
+            end
         end
     end
-    self.content:SetHeight(math.max(height, 1))
-    if self.frame.UpdateScrollChildRect then
-        self.frame:UpdateScrollChildRect() -- the scroll range follows the new height now, not a frame later
+    local contentHeight = math.max(height, 1)
+    if self.lastContentHeight ~= contentHeight then
+        self.lastContentHeight = contentHeight
+        self.content:SetHeight(contentHeight)
+        if self.frame.UpdateScrollChildRect then
+            self.frame:UpdateScrollChildRect() -- the scroll range follows the new height now, not a frame later
+        end
     end
     local maxScroll = math.max(height - getViewHeight(self), 0)
     self.maxScroll = maxScroll
     -- The scroll bar only shows when there is something to scroll. The wheel is always taken, even then: the
     -- window covers the map, and a wheel turn over it must not zoom the camera behind it
     local scrollBar = self.frame.ScrollBar
-    if type(scrollBar) == "table" and scrollBar.SetShown then
-        scrollBar:SetShown(maxScroll > 0)
+    local wantBar = maxScroll > 0
+    if type(scrollBar) == "table" and scrollBar.SetShown and self.lastScrollBarShown ~= wantBar then
+        self.lastScrollBarShown = wantBar
+        scrollBar:SetShown(wantBar)
     end
-    if self.frame.EnableMouseWheel then
+    if not self.isMouseWheelEnabled and self.frame.EnableMouseWheel then
+        self.isMouseWheelEnabled = true
         self.frame:EnableMouseWheel(true)
     end
     -- A drawing shorter than the last one must not stay scrolled past its end
@@ -1862,12 +1905,19 @@ function Canvas:syncScrollBar()
     end
     local maxScroll = self.maxScroll or 0
     local frameHeight = getViewHeight(self)
-    scrollBar:SetVisibleExtentPercentage(maxScroll > 0 and frameHeight / (maxScroll + frameHeight) or 1)
+    local extent = maxScroll > 0 and frameHeight / (maxScroll + frameHeight) or 1
+    if self.lastBarExtent ~= extent then
+        self.lastBarExtent = extent
+        scrollBar:SetVisibleExtentPercentage(extent)
+    end
     local percentage = maxScroll > 0 and math.max(0, math.min(1, self:getScroll() / maxScroll)) or 0
-    -- (setting it may make the bar say it scrolled, which must not come back here as the player's scrolling)
-    self.isSyncingBar = true
-    scrollBar:SetScrollPercentage(percentage, ScrollBoxConstants and ScrollBoxConstants.NoScrollInterpolation)
-    self.isSyncingBar = false
+    if self.lastBarPercent ~= percentage then
+        self.lastBarPercent = percentage
+        -- (setting it may make the bar say it scrolled, which must not come back here as the player's scrolling)
+        self.isSyncingBar = true
+        scrollBar:SetScrollPercentage(percentage, ScrollBoxConstants and ScrollBoxConstants.NoScrollInterpolation)
+        self.isSyncingBar = false
+    end
 end
 
 ---Shows a shaded edge with an arrow where more of the drawing lies beyond the top or the bottom.

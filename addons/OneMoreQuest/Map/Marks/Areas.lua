@@ -180,6 +180,7 @@ function MapMarks.hasAreas()
 end
 
 local shapeCache = {} -- [key] = a quest's area shapes on a map, in map widths (x across, y down), with their spawns
+local shapeCacheCount, MAX_CACHED_SHAPES = 0, 250
 local pendingShapes, shapeJobs = {}, {} -- shapes being worked out, a slice a frame
 local firstShapeJob, lastShapeJob = 1, 0
 local SHAPE_SLICE_MILLISECONDS = 4 -- time each frame may spend on them
@@ -314,15 +315,21 @@ function MapMarks.composeQuestShapes(questId, mapId, points, reach, aspect, shou
                 local inWidths, isTaken, grain = {}, {}, cell / 2
                 for _, point in ipairs(group.points) do
                     local y = point.y * aspect
-                    local key = math.floor(point.x / grain) * 65536 + math.floor(y / grain)
-                    if not isTaken[key] then
-                        isTaken[key] = true
+                    local cellKey = math.floor(point.x / grain) * 65536 + math.floor(y / grain)
+                    if not isTaken[cellKey] then
+                        isTaken[cellKey] = true
                         inWidths[#inWidths + 1] = { x = point.x, y = y }
                     end
                 end
                 areas[#areas + 1] =
                     { shape = MapMarks.composeAreaShape(inWidths, reach, cell, shouldYield), points = inWidths }
             end
+        end
+        if shapeCacheCount >= MAX_CACHED_SHAPES then
+            shapeCache, shapeCacheCount = {}, 0
+        end
+        if shapeCache[key] == nil then
+            shapeCacheCount = shapeCacheCount + 1
         end
         shapeCache[key] = areas
         return areas
@@ -547,11 +554,59 @@ function MapMarks.composeFittedShapes(questId, mapId, points, shouldWait, view)
         local yards = mapId and MapMarks.getMapYards(mapId)
         local reach = yards and MapMarks.AREA_REACH_YARDS / yards or AREA_REACH
         local aspect = getDrawnAspect()
-        local shapes = MapMarks.composeQuestShapes(questId, mapId, loose, reach, aspect)
+        local shapes = MapMarks.composeQuestShapes(questId, mapId, loose, reach, aspect, shouldWait)
         fitOwnShapes(shapes or {}, aspect, reach, fitted)
         isPending = isPending or shapes == nil
     end
     return cullAreas(fitted, cull), isPending
+end
+
+---Groups spawns into area point sets on `mapId` without tracing marching-squares outlines or triangulating them.
+---Used by the minimap when area geometry is "soft" or "ovals", where only grouped points are needed to fit ovals.
+---@param points table[] The quest's spawns, each with its place (Compose's composePoints)
+---@return { points: { x: number, y: number }[] }[] groups In `mapId`'s fractions
+function MapMarks.composeFittedPointGroups(mapId, points)
+    local byZone, order, loose = groupByZone(points)
+    local fitted = {}
+    local function addGroups(sourcePoints, reach, aspect, box)
+        local cell = math.max(reach / MapMarks.AREA_CELLS_PER_REACH, MapMarks.MIN_AREA_CELL)
+        local grain = cell / 2
+        local left = box and box.left or 0
+        local top = box and box.top or 0
+        local width = box and (box.right - box.left) or 1
+        local height = box and (box.bottom - box.top) or 1
+        for _, group in ipairs(MapMarks.composeAreas(sourcePoints, 2 * reach)) do
+            if #group.points >= AREA_MIN_POINTS and not MapMarks.isOnePlace(group.points, reach, aspect) then
+                local areaPoints, isTaken = {}, {}
+                for _, point in ipairs(group.points) do
+                    local y = point.y * aspect
+                    local cellKey = math.floor(point.x / grain) * 65536 + math.floor(y / grain)
+                    if not isTaken[cellKey] then
+                        isTaken[cellKey] = true
+                        areaPoints[#areaPoints + 1] = {
+                            x = left + point.x * width,
+                            y = top + y / aspect * height,
+                        }
+                    end
+                end
+                fitted[#fitted + 1] = { points = areaPoints }
+            end
+        end
+    end
+    for _, zoneMapId in ipairs(order) do
+        local box = MapMarks.getZoneBox(zoneMapId, mapId)
+        if box then
+            local yards = MapMarks.getMapYards(zoneMapId)
+            local reach = yards and MapMarks.AREA_REACH_YARDS / yards or AREA_REACH
+            addGroups(byZone[zoneMapId], reach, ZONE_MAP_ASPECT, box)
+        end
+    end
+    if #loose >= AREA_MIN_POINTS then
+        local yards = mapId and MapMarks.getMapYards(mapId)
+        local reach = yards and MapMarks.AREA_REACH_YARDS / yards or AREA_REACH
+        addGroups(loose, reach, getDrawnAspect(), nil)
+    end
+    return fitted
 end
 
 -- The quests' areas are kept on the map between drawings, each quest's by itself (State.drawn.areaSets). An area is
@@ -915,28 +970,34 @@ local function restyleSet(store, set, group, scale)
     set.red, set.green, set.blue, set.isFocused = color[1], color[2], color[3], isFocused
 end
 
+local function rescaleLines(lines, scale)
+    for index = 1, #lines do
+        local line = lines[index]
+        line.baseThickness = line.pixels / scale
+        line:SetThickness(line.baseThickness)
+    end
+end
+
 ---A kept quest's lines at another zoom: their thickness on screen stays what it is.
 local function rescaleSet(set, scale)
-    for _, lines in ipairs({ set.edges, set.rims }) do
-        for index = 1, #lines do
-            local line = lines[index]
-            line.baseThickness = line.pixels / scale
-            line:SetThickness(line.baseThickness)
-        end
-    end
+    rescaleLines(set.edges, scale)
+    rescaleLines(set.rims, scale)
     set.scale = scale
+end
+
+local function followLinesZoom(lines, ratio)
+    for index = 1, #lines do
+        local line = lines[index]
+        line:SetThickness(line.baseThickness * ratio)
+    end
 end
 
 ---The zoom changed a step: every kept line keeps its width on screen (MapMarks.followZoom).
 ---@param ratio number The zoom the areas were drawn at, against the zoom now
 function MapMarks.followAreaZoom(ratio)
     for _, set in pairs(getAreaStore().areaSets) do
-        for _, lines in ipairs({ set.edges, set.rims }) do
-            for index = 1, #lines do
-                local line = lines[index]
-                line:SetThickness(line.baseThickness * ratio)
-            end
-        end
+        followLinesZoom(set.edges, ratio)
+        followLinesZoom(set.rims, ratio)
     end
 end
 
@@ -1141,23 +1202,30 @@ end
 ---the map: widths and lengths in its units, pixels / scale).
 ---@param makeLine fun(sublevel: number): table A line, its draw layer set
 function MapMarks.paintDashes(points, makeLine, color, alpha, scale)
-    local light =
-        { color[1] + (1 - color[1]) * 0.55, color[2] + (1 - color[2]) * 0.55, color[3] + (1 - color[3]) * 0.55 }
+    local lightRed = color[1] + (1 - color[1]) * 0.55
+    local lightGreen = color[2] + (1 - color[2]) * 0.55
+    local lightBlue = color[3] + (1 - color[3]) * 0.55
+    local shadowAlpha = alpha * MapMarks.DASH_SHADOW_ALPHA
+    local shadowThickness = MapMarks.DASH_SHADOW_WIDTH / scale
+    local dashThickness = MapMarks.DASH_WIDTH / scale
     for _, dash in
         ipairs(MapMarks.composeDashes(points, MapMarks.DASH_PIXELS / scale, MapMarks.DASH_GAP_PIXELS / scale))
     do
-        for _, piece in ipairs({
-            { 1, AREA_RIM_COLOR, alpha * MapMarks.DASH_SHADOW_ALPHA, MapMarks.DASH_SHADOW_WIDTH },
-            { 2, light, alpha, MapMarks.DASH_WIDTH },
-        }) do
-            local line = makeLine(piece[1])
-            line:SetColorTexture(piece[2][1], piece[2][2], piece[2][3], piece[3])
-            line.baseThickness = piece[4] / scale -- what the zoom follows (MapMarks.followZoom)
-            line:SetThickness(line.baseThickness)
-            line:SetStartPoint("TOPLEFT", line:GetParent(), dash.from.x, -dash.from.y)
-            line:SetEndPoint("TOPLEFT", line:GetParent(), dash.to.x, -dash.to.y)
-            line:Show()
-        end
+        local fromX, fromY, toX, toY = dash.from.x, -dash.from.y, dash.to.x, -dash.to.y
+        local shadow = makeLine(1)
+        shadow:SetColorTexture(AREA_RIM_COLOR[1], AREA_RIM_COLOR[2], AREA_RIM_COLOR[3], shadowAlpha)
+        shadow.baseThickness = shadowThickness -- what the zoom follows (MapMarks.followZoom)
+        shadow:SetThickness(shadowThickness)
+        shadow:SetStartPoint("TOPLEFT", shadow:GetParent(), fromX, fromY)
+        shadow:SetEndPoint("TOPLEFT", shadow:GetParent(), toX, toY)
+        shadow:Show()
+        local over = makeLine(2)
+        over:SetColorTexture(lightRed, lightGreen, lightBlue, alpha)
+        over.baseThickness = dashThickness
+        over:SetThickness(dashThickness)
+        over:SetStartPoint("TOPLEFT", over:GetParent(), fromX, fromY)
+        over:SetEndPoint("TOPLEFT", over:GetParent(), toX, toY)
+        over:Show()
     end
 end
 

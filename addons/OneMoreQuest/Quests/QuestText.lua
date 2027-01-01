@@ -154,28 +154,19 @@ Integrations.defineKind("voice", {
     end,
 })
 
+local IN_PLAY_KINDS = { "translation", "voice" }
+
 ---@return QuestTextProvider[] providers The translation addons in play now, in order: those giving quest texts, then
 ---those giving only a narration
 local function getInPlay()
     local found, isFound = {}, {}
-    for _, kindName in ipairs({ "translation", "voice" }) do
+    for _, kindName in ipairs(IN_PLAY_KINDS) do
         for _, given in ipairs(Integrations.getActive(kindName)) do
             local provider = kindName == "voice" and given.owner or given
             if provider and not isFound[provider] then
                 isFound[provider] = true
                 found[#found + 1] = provider
             end
-        end
-    end
-    return found
-end
-
----@return QuestTextProvider[] providers The addons giving quest texts, started and in play now (not switched off since)
-local function getStartedActive()
-    local found = {}
-    for _, provider in ipairs(Integrations.getActive("translation")) do
-        if isStarted[provider] then
-            found[#found + 1] = provider
         end
     end
     return found
@@ -261,9 +252,16 @@ end
 ---@return QuestTextProvider? provider The provider that translates now: the first started one that is on; nil when
 ---quest texts stay English
 function QuestText.getActive()
-    for _, provider in ipairs(getStartedActive()) do
-        local isOn = provider.getTitle and QuestText.isForLanguage(provider) and Integrations.call(provider, "isOn")
-        if isOn then
+    if #QuestText.started == 0 then
+        return nil
+    end
+    for _, provider in ipairs(Integrations.getActive("translation")) do
+        if
+            isStarted[provider]
+            and provider.getTitle
+            and QuestText.isForLanguage(provider)
+            and Integrations.call(provider, "isOn")
+        then
             return provider
         end
     end
@@ -299,7 +297,7 @@ end
 ---@param isInLog boolean? The quest is in the player's log (the addon may read it from the game then)
 ---@return string title The quest's title in the player's language, else the English one given
 function QuestText.getTitle(questId, english, isInLog)
-    if type(english) ~= "string" or not questId then
+    if #QuestText.started == 0 or type(english) ~= "string" or not questId then
         return english
     end
     -- (whether it is in the log is part of the asking: the addon may read a quest in the log from the game, so one
@@ -324,7 +322,7 @@ end
 ---@param objectiveCount number? How many objectives the quest has
 ---@return string? line The line in the player's language, else the one given
 function QuestText.getObjective(questId, text, fulfilled, required, kind, objectiveCount)
-    if type(text) ~= "string" or text == "" or not questId then
+    if #QuestText.started == 0 or type(text) ~= "string" or text == "" or not questId then
         return text
     end
     -- (the quest's number set apart from the line: quest 1's "28/30 ..." and quest 12's "8/30 ..." were one key)
@@ -334,7 +332,7 @@ end
 
 ---@return string text The quest's "what it asks" text in the player's language, else the English one given
 function QuestText.getObjectives(questId, english)
-    if type(english) ~= "string" or english == "" or not questId then
+    if #QuestText.started == 0 or type(english) ~= "string" or english == "" or not questId then
         return english
     end
     return ask("objectives:" .. questId .. ":" .. english, "getObjectives", questId, english) or english
@@ -342,7 +340,7 @@ end
 
 ---@return string? story The quest's story in the player's language, else the English one given
 function QuestText.getDescription(questId, english)
-    if type(english) ~= "string" or english == "" or not questId then
+    if #QuestText.started == 0 or type(english) ~= "string" or english == "" or not questId then
         return english
     end
     return ask("description:" .. questId .. ":" .. english, "getDescription", questId, english) or english
@@ -359,6 +357,9 @@ end
 ---@return QuestVoice? voice
 ---@return QuestTextProvider? provider The addon it belongs to
 function QuestText.getVoice()
+    if #QuestText.started == 0 then
+        return nil
+    end
     for _, voice in ipairs(Integrations.getActive("voice")) do
         local provider = voice.owner
         if provider and isStarted[provider] and QuestText.isForLanguage(provider) then

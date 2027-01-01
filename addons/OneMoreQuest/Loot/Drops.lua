@@ -17,8 +17,9 @@ local CACHE_SECONDS = 10
 -- quest window, the map's marks and a tooltip under the cursor all ask, at every map dragged into view; worked out
 -- anew every few seconds, an item a hundred creatures drop was most of a redraw.
 local STILL_CACHE_SECONDS, STILL_YARDS = 120, 15
+local ZONES_CACHE_LIMIT = 128
 
-local zonesCache = {} -- [itemId:level:zoneId] = { zones, time, where the player stood, who answered }
+local zonesCache, zonesCacheCount = {}, 0 -- [itemId:level:zoneId] = { zones, time, where the player stood, who answered }
 
 ---Chance that one kill of a creature drops an item: the quest database's rate for quest items, else the loot
 ---table's.
@@ -46,8 +47,11 @@ function Drops.isForEveryone(npcId)
         -- Counted in the database's own spawns, not in places: a creature inside a dungeon has its spawns there as
         -- one place per entrance, so every creature in a dungeon looked one of a kind... and none shared its drops
         local count = 0
-        for _, points in pairs(ns.Database.getNpcField(npcId, "spawns") or {}) do
-            count = count + (type(points) == "table" and #points or 0)
+        local spawns = ns.Database.getNpcField(npcId, "spawns")
+        if spawns then
+            for _, points in pairs(spawns) do
+                count = count + (type(points) == "table" and #points or 0)
+            end
         end
         local isUnique = count > 0 and count <= MAX_UNIQUE_SPAWNS
         if not ns.Database.isAvailable() then
@@ -60,7 +64,11 @@ end
 
 ---@return boolean isDropped The creature is one the database says drops the item
 function Drops.isDroppedBy(itemId, npcId)
-    for _, sourceNpcId in ipairs(ns.Database.getItemField(itemId, "npcDrops") or {}) do
+    local npcDrops = ns.Database.getItemField(itemId, "npcDrops")
+    if not npcDrops then
+        return false
+    end
+    for _, sourceNpcId in ipairs(npcDrops) do
         if sourceNpcId == npcId then
             return true
         end
@@ -76,49 +84,101 @@ end
 -- are the quest's.
 local QUEST_ITEM_CLASS = 12
 local NONE = {}
--- [itemId] = { npcIds, objectIds, vendorIds, isSold, isGotOtherwise, and what it was read from: the database's lists
--- and the player's faction }
-local huntingCache = {}
+-- Two-generation bounded cache: [itemId] = { npcIds, objectIds, nodeIds, vendorIds, isSold, isGotOtherwise, and what
+-- it was read from }. Whole-DB scans (Database.isPassingThrough()) do not insert into the cache so login indexing does
+-- not pin thousands of decoded QuestieDB item tables in idle memory.
+local HUNTING_CACHE_LIMIT = 256
+local youngHunting, oldHunting, youngHuntingCount = {}, {}, 0
+-- Single-item scratch during Database.passThrough() so back-to-back getNpcIds + getObjectIds on one item decodes once
+local lastPassItemId, lastPassHunting
 
 ---@return number[] vendorIds The vendors the player can deal with (Database.isNpcFriendly)
 local function getFriendlyVendorIds(vendorIds)
-    local friendlyIds = {}
+    if #vendorIds == 0 then
+        return NONE
+    end
+    local friendlyIds
     for _, vendorId in ipairs(vendorIds) do
         if ns.Database.isNpcFriendly(vendorId) then
+            if not friendlyIds then
+                friendlyIds = {}
+            end
             friendlyIds[#friendlyIds + 1] = vendorId
         end
     end
-    return friendlyIds
+    return friendlyIds or NONE
 end
 
----@return { npcIds: number[], objectIds: number[], vendorIds: number[], isSold: boolean, isGotOtherwise: boolean }
-local function getHunting(itemId)
-    local get = ns.Database.getItemField
-    local npcIds, objectIds = get(itemId, "npcDrops") or NONE, get(itemId, "objectDrops") or NONE
-    local allVendorIds, class = get(itemId, "vendors") or NONE, get(itemId, "class")
-    local faction = ns.Database.getPlayerFaction()
-    local known = huntingCache[itemId]
-    -- Kept while the database gives the same (it keeps what it read; the tests change it), to the same side
-    if
-        known
+local function keepHunting(itemId, hunting)
+    if youngHuntingCount >= HUNTING_CACHE_LIMIT then
+        oldHunting, youngHunting, youngHuntingCount = youngHunting, {}, 0
+    end
+    if not youngHunting[itemId] then
+        youngHuntingCount = youngHuntingCount + 1
+    end
+    youngHunting[itemId] = hunting
+end
+
+local function isPassingThrough()
+    return ns.Database.isPassingThrough ~= nil and ns.Database.isPassingThrough()
+end
+
+---@return number[] nodeIds Gathering node object IDs among objectIds, or NONE when there are none
+local function getGatheringNodeIds(objectIds)
+    if #objectIds == 0 or not ns.GatheringSpots then
+        return NONE
+    end
+    local nodeIds
+    for _, objectId in ipairs(objectIds) do
+        if ns.GatheringSpots.getNodeKind(objectId) then
+            if not nodeIds then
+                nodeIds = {}
+            end
+            nodeIds[#nodeIds + 1] = objectId
+        end
+    end
+    return nodeIds or NONE
+end
+
+local function isSameHunting(known, npcIds, objectIds, allVendorIds, class, faction)
+    return known ~= nil
         and known.fromNpcIds == npcIds
         and known.fromObjectIds == objectIds
         and known.fromVendorIds == allVendorIds
         and known.class == class
         and known.faction == faction
-    then
+end
+
+local function isItemCrafted(itemId)
+    if ns.Crafting.isCrafted then
+        return ns.Crafting.isCrafted(itemId)
+    end
+    return ns.Crafting.getRecipe(itemId) ~= nil
+end
+
+---@return { npcIds: number[], objectIds: number[], nodeIds: number[], vendorIds: number[], isSold: boolean, isGotOtherwise: boolean }
+local function getHunting(itemId)
+    local passing = isPassingThrough()
+    if passing and lastPassItemId == itemId and lastPassHunting then
+        return lastPassHunting
+    end
+    local get = ns.Database.getItemField
+    local npcIds, objectIds = get(itemId, "npcDrops") or NONE, get(itemId, "objectDrops") or NONE
+    local allVendorIds, class = get(itemId, "vendors") or NONE, get(itemId, "class")
+    local faction = ns.Database.getPlayerFaction()
+    local known = youngHunting[itemId] or oldHunting[itemId]
+    -- Kept while the database gives the same (it keeps what it read; the tests change it), to the same side
+    if isSameHunting(known, npcIds, objectIds, allVendorIds, class, faction) then
+        if not youngHunting[itemId] and not passing then
+            keepHunting(itemId, known)
+        end
         return known
     end
     local isQuestItem = class == QUEST_ITEM_CLASS
     local vendorIds = getFriendlyVendorIds(allVendorIds)
     local isSold = not isQuestItem and #vendorIds > 0
-    local nodeIds = {}
-    for _, objectId in ipairs(objectIds) do
-        if ns.GatheringSpots and ns.GatheringSpots.getNodeKind(objectId) then
-            nodeIds[#nodeIds + 1] = objectId
-        end
-    end
-    local isGotOtherwise = not isQuestItem and (isSold or ns.Crafting.getRecipe(itemId) ~= nil or #nodeIds > 0)
+    local nodeIds = getGatheringNodeIds(objectIds)
+    local isGotOtherwise = not isQuestItem and (isSold or isItemCrafted(itemId) or #nodeIds > 0)
     local hunting = {
         npcIds = isGotOtherwise and NONE or npcIds,
         objectIds = isGotOtherwise and NONE or objectIds,
@@ -132,8 +192,18 @@ local function getHunting(itemId)
         class = class,
         faction = faction,
     }
-    huntingCache[itemId] = hunting
+    if passing then
+        lastPassItemId, lastPassHunting = itemId, hunting
+    else
+        keepHunting(itemId, hunting)
+    end
     return hunting
+end
+
+---@return number[] npcIds, number[] objectIds Both huntable source lists in a single lookup (avoids double decoding)
+function Drops.getHuntSources(itemId)
+    local hunting = getHunting(itemId)
+    return hunting.npcIds, hunting.objectIds
 end
 
 ---@return number[] npcIds The creatures worth hunting for an item: every one that drops it, none for an item got
@@ -414,6 +484,12 @@ function Drops.getZones(itemId)
         end
     end
     local zones = composeZones(itemId, player, playerLevel)
+    if not zonesCache[cacheKey] then
+        if zonesCacheCount >= ZONES_CACHE_LIMIT then
+            zonesCache, zonesCacheCount = {}, 0
+        end
+        zonesCacheCount = zonesCacheCount + 1
+    end
     zonesCache[cacheKey] = {
         zones = zones,
         time = now,
@@ -463,5 +539,7 @@ end
 
 ---Forgets the zones worked out, for when loot tables or the player's place may have changed.
 function Drops.reset()
-    zonesCache, isUniqueCache = {}, {}
+    zonesCache, zonesCacheCount, isUniqueCache = {}, 0, {}
+    youngHunting, oldHunting, youngHuntingCount = {}, {}, 0
+    lastPassItemId, lastPassHunting = nil, nil
 end

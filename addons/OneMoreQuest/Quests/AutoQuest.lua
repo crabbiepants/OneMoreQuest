@@ -95,7 +95,7 @@ function AutoQuest.choose(active, available)
 end
 
 function AutoQuest.handleGossip()
-    if not (C_GossipInfo and C_GossipInfo.GetActiveQuests) then
+    if (not isAccepting() and not isHandingIn()) or not (C_GossipInfo and C_GossipInfo.GetActiveQuests) then
         return
     end
     local active, available =
@@ -110,6 +110,9 @@ function AutoQuest.handleGossip()
 end
 
 function AutoQuest.handleGreeting()
+    if not isAccepting() and not isHandingIn() then
+        return
+    end
     local active, available = {}, {}
     for index = 1, GetNumActiveQuests and GetNumActiveQuests() or 0 do
         local _, isComplete = GetActiveTitle(index)

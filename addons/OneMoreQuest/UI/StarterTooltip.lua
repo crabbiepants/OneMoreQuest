@@ -102,38 +102,38 @@ function StarterTooltip.composeCreature(npcId, player)
     return questIds
 end
 
----@return { questId: number, kind: string }[] lines What a creature's tooltip says of its quests, in order: the
----quests to hand in to it ("turnIn"), then those it gives, then those its drops start ("offer"); each quest once
-function StarterTooltip.composeCreatureLines(npcId)
-    local lines, isListed = {}, {}
-    local function add(questIds, kind)
-        for _, questId in ipairs(questIds) do
-            if not isListed[questId] then
-                isListed[questId], lines[#lines + 1] = true, { questId = questId, kind = kind }
-            end
+local function appendUniqueLines(lines, isListed, questIds, kind)
+    for _, questId in ipairs(questIds) do
+        if not isListed[questId] then
+            isListed[questId], lines[#lines + 1] = true, { questId = questId, kind = kind }
         end
     end
-    add(ns.GiverTooltip.composeTurnIns(npcId), "turnIn")
-    add(ns.GiverTooltip.composeGiven(npcId), "offer")
-    add(StarterTooltip.composeCreature(npcId), "offer")
-    return lines
 end
 
----@return boolean isListed The creature is named for a quest: one it takes back, gives, or drops the start of. Most
----creatures are in none of the lists: their tooltips stop here, with nothing read or made.
-local function hasQuestsListed(npcId)
-    return #ns.Availability.getTakenQuestIds(npcId) > 0
-        or #ns.Availability.getDropStartedQuestIds(npcId) > 0
-        or #ns.GiverTooltip.composeGiven(npcId) > 0
+---@return { questId: number, kind: string }[] lines What a creature's tooltip says of its quests, in order: the
+---quests to hand in to it ("turnIn"), then those it gives, then those its drops start ("offer"); each quest once
+function StarterTooltip.composeCreatureLines(npcId, precomputedGiven)
+    local lines, isListed = {}, {}
+    appendUniqueLines(lines, isListed, ns.GiverTooltip.composeTurnIns(npcId), "turnIn")
+    appendUniqueLines(lines, isListed, precomputedGiven or ns.GiverTooltip.composeGiven(npcId), "offer")
+    appendUniqueLines(lines, isListed, StarterTooltip.composeCreature(npcId), "offer")
+    return lines
 end
 
 ---Adds what a creature is to the quests as a giver and a taker, and the quests its drops start, to its tooltip.
 ---@return boolean isAdded It has one at least
 function StarterTooltip.addCreatureLines(tooltip, npcId)
-    if not npcId or not hasQuestsListed(npcId) then
+    if not npcId then
         return false
     end
-    local lines = StarterTooltip.composeCreatureLines(npcId)
+    local given
+    if #ns.Availability.getTakenQuestIds(npcId) == 0 and #ns.Availability.getDropStartedQuestIds(npcId) == 0 then
+        given = ns.GiverTooltip.composeGiven(npcId)
+        if #given == 0 then
+            return false
+        end
+    end
+    local lines = StarterTooltip.composeCreatureLines(npcId, given)
     if #lines == 0 then
         return false
     end

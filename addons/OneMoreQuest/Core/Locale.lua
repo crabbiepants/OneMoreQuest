@@ -39,6 +39,13 @@ local function isOffered(language)
     return client == nil or (GetLocale and GetLocale()) == client
 end
 
+---@return boolean shouldLoad Load this language's files: always when not tied to a client, on that client, or in
+---standalone tests where GetLocale is absent
+function Locale.shouldLoad(language)
+    local client = CLIENTS[language]
+    return client == nil or not GetLocale or GetLocale() == client
+end
+
 ---@return string language The language the addon speaks: "en", "cs" or "ko". A language this client cannot draw
 ---(Korean saved on a Korean client, then played on another) falls back to English.
 function Locale.getLanguage()

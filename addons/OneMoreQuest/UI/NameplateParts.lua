@@ -83,7 +83,8 @@ function NameplateParts.getWantColor(want, options)
     if not options.isColored then
         return LOOK.gold
     end
-    return ns.MapMarks.getQuestColor(ns.QuestState.getWatchNumbers()[want.questId], want.questId)
+    local watchNumbers = options.watchNumbers or ns.QuestState.getWatchNumbers()
+    return ns.MapMarks.getQuestColor(watchNumbers[want.questId], want.questId)
 end
 
 ---@param separator string Between the count and the chance: a space on a line, a new line under an icon
@@ -267,6 +268,7 @@ function NameplateParts.draw(plate, unit, wants, options)
     end
     local parts = getParts(plate)
     attachHolder(parts, anchors.frame, options.scale)
+    options.watchNumbers = options.isColored and ns.QuestState.getWatchNumbers() or nil
     local count, restCount = chooseShown(wants, options)
     local isLines = options.look == "lines"
     local last

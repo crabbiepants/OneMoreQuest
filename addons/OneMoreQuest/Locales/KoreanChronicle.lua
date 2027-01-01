@@ -1,4 +1,7 @@
 local _, ns = ...
+if not ns.Locale.shouldLoad("ko") then
+    return
+end
 
 -- Korean: The chronicle (ChroniclePage, Chronicle, Ledger, KillCounter, Profit).
 -- Words as Korean players know them from the Korean client: 퀘스트, 드랍, 전리품. Names from the game stay as

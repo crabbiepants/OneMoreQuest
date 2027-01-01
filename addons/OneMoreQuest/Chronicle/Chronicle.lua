@@ -100,12 +100,15 @@ local function compactEntry(entry)
         end
     end
     local drops = rawget(entry, "drops")
-    if drops and #drops == 0 then
-        entry.drops = nil
-    end
-    for _, drop in ipairs(drops or {}) do
-        if drop.expected then
-            drop.expected = math.floor(drop.expected * 10 + 0.5) / 10
+    if drops then
+        if #drops == 0 then
+            entry.drops = nil
+        else
+            for _, drop in ipairs(drops) do
+                if drop.expected then
+                    drop.expected = math.floor(drop.expected * 10 + 0.5) / 10
+                end
+            end
         end
     end
     return setmetatable(entry, entryMetatable)
@@ -114,18 +117,12 @@ Chronicle.compactEntry = compactEntry
 
 local isBookCompacted = false
 
----@return table book The character's chronicle: entries (handed in, oldest first), open (quests in the log, what is
----known of them so far), played seconds, when it began, how many quests were abandoned
-local function getBook()
+---The character's chronicle without compacting historical entries yet (for callers that only touch open quests,
+---daily ledger records or played time, so login does not walk and compact every historical entry up front).
+---@return table book
+local function getRawBook()
     local book = ns.getCharacterRecords("chronicle")
     book.entries = book.entries or {}
-    if not isBookCompacted then
-        -- Once a session: entries read as a whole again, and older ones written in full are made small
-        isBookCompacted = true
-        for _, entry in ipairs(book.entries) do
-            compactEntry(entry)
-        end
-    end
     book.open = book.open or {}
     book.levels = nil -- kept by a chapter since removed (Journey)
     book.playedSeconds = book.playedSeconds or 0
@@ -133,11 +130,26 @@ local function getBook()
     book.startedAt = book.startedAt or getNow()
     return book
 end
+Chronicle.getBookRaw = getRawBook
+
+---@return table book The character's chronicle: entries (handed in, oldest first), open (quests in the log, what is
+---known of them so far), played seconds, when it began, how many quests were abandoned
+local function getBook()
+    local book = getRawBook()
+    if not isBookCompacted then
+        -- Once a session: entries read as a whole again, and older ones written in full are made small
+        isBookCompacted = true
+        for _, entry in ipairs(book.entries) do
+            compactEntry(entry)
+        end
+    end
+    return book
+end
 Chronicle.getBook = getBook
 
 ---@return number seconds Time logged in since the chronicle began
 local function getPlayedSeconds()
-    local book = getBook()
+    local book = getRawBook()
     local now = GetTime and GetTime() or 0
     sessionStart = sessionStart or now
     return book.playedSeconds + (now - sessionStart)
@@ -145,13 +157,13 @@ end
 
 ---Adds this session's time to the book, so it survives the end of the session.
 local function savePlayedSeconds()
-    local book = getBook()
+    local book = getRawBook()
     book.playedSeconds = getPlayedSeconds()
     sessionStart = GetTime and GetTime() or 0
 end
 
 local function getOpen(questId)
-    local book = getBook()
+    local book = getRawBook()
     book.open[questId] = book.open[questId] or { deaths = 0 }
     return book.open[questId]
 end
@@ -190,7 +202,7 @@ end
 ---@param experience number? What the game says it gave
 ---@param money number? Copper
 function Chronicle.handleTurnIn(questId, experience, money)
-    local book = getBook()
+    local book = getRawBook()
     local open = book.open[questId] or { deaths = 0 }
     local now, played = getNow(), getPlayedSeconds()
     local title = ns.Database.getQuestField(questId, "name")
@@ -275,7 +287,7 @@ end
 
 ---A quest left the log without being handed in: abandoned. Checked a moment later, as a hand-in removes it too.
 function Chronicle.handleRemove(questId)
-    local book = getBook()
+    local book = getRawBook()
     if not book.open[questId] or ns.QuestState.isTurnedIn(questId) then
         return
     end
@@ -316,9 +328,11 @@ end
 ---@return number kills, number expected Over every drop objective of an entry that had its kills counted
 local function getEntryKills(entry)
     local kills, expected = 0, 0
-    for _, drop in ipairs(entry.drops or {}) do
-        if drop.expected then
-            kills, expected = kills + drop.kills, expected + drop.expected
+    if entry.drops then
+        for _, drop in ipairs(entry.drops) do
+            if drop.expected then
+                kills, expected = kills + drop.kills, expected + drop.expected
+            end
         end
     end
     return kills, expected
@@ -506,9 +520,14 @@ end
 
 ---Adds an entry's drops: the kills of each creature, and the rarest drop, the longest hunt and the longest dry run.
 local function addEntryDrops(summary, entry, killsByNpcId)
-    for _, drop in ipairs(entry.drops or {}) do
-        for npcId, npcKills in pairs(drop.killsByNpcId or {}) do
-            killsByNpcId[npcId] = (killsByNpcId[npcId] or 0) + npcKills
+    if not entry.drops then
+        return
+    end
+    for _, drop in ipairs(entry.drops) do
+        if drop.killsByNpcId then
+            for npcId, npcKills in pairs(drop.killsByNpcId) do
+                killsByNpcId[npcId] = (killsByNpcId[npcId] or 0) + npcKills
+            end
         end
         -- The chance an average player has a kill, from what such a player needs: drops ÷ expected kills
         local chance = drop.expected and drop.expected > 0 and drop.drops > 0 and drop.drops / drop.expected
@@ -823,7 +842,7 @@ ns.registerModule({
         if not isInLog then
             return
         end
-        local open = Chronicle.getBook().open
+        local open = getRawBook().open
         for questId in pairs(open) do
             if not isInLog[questId] then
                 open[questId] = nil

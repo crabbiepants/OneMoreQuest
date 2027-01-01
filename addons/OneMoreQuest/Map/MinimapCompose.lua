@@ -28,22 +28,35 @@ local GIVER_PATROL_COLOR = { 1, 0.86, 0.2 } -- the gold of a quest giver's "!"
 
 local areaCache = {} -- [key] = outlines in yards, for a quest's places on one zone map
 local areaCacheCount, MAX_CACHED_AREAS = 0, 300
+local NONE = {}
+local mapWorldCache = {} -- [uiMapId] = world bounds in yards, or false when the game cannot say
 
----@return { north: number, west: number, width: number, height: number }? world Where a zone map lies in the world,
----in yards: its upper left corner, and how far it reaches east and south
+---@return { continentId: number, north: number, west: number, width: number, height: number }? world Where a zone map
+---lies in the world, in yards: its upper left corner, and how far it reaches east and south
 local function getMapWorld(uiMapId)
+    local cached = mapWorldCache[uiMapId]
+    if cached ~= nil then
+        return cached or nil
+    end
     local continentId, north, west = ns.Geometry.getWorldPosition(uiMapId, 0, 0)
     local _, southNorth, eastWest = ns.Geometry.getWorldPosition(uiMapId, 100, 100)
     if not north or not southNorth then
+        if ns.frameNumber > 0 then
+            mapWorldCache[uiMapId] = false
+        end
         return nil
     end
-    return {
+    local world = {
         continentId = continentId,
         north = north,
         west = west,
         width = west - eastWest,
         height = north - southNorth,
     }
+    if ns.frameNumber > 0 then
+        mapWorldCache[uiMapId] = world
+    end
+    return world
 end
 
 ---@return number? uiMapId The zone map the player is on, as the world map opens to it: a building's, a cave's or
@@ -66,6 +79,18 @@ local Squares = {
     byPlaces = setmetatable({}, { __mode = "k" }),
     sums = setmetatable({}, { __mode = "k" }), -- [places] = { count, sum } (MinimapPins.composeQuestAreas)
 }
+
+local function placePointGroupsInYards(uiMapId, points, world)
+    local placed = {}
+    for _, area in ipairs(ns.MapMarks.composeFittedPointGroups(uiMapId, points)) do
+        local spawns = {}
+        for index, point in ipairs(area.points) do
+            spawns[index] = { x = world.west - point.x * world.width, y = world.north - point.y * world.height }
+        end
+        placed[#placed + 1] = { triangles = NONE, edges = NONE, points = spawns }
+    end
+    return placed
+end
 
 ---A quest's areas where the player is, exactly the shapes the world map draws for the player's zone: its places
 ---put on that zone's map as the map puts them (sub-zones included), the same shapes that follow them, placed in
@@ -92,8 +117,16 @@ function MinimapPins.composeQuestAreas(questId, places, position, kind)
         summed = { #places, sum }
         Squares.sums[places] = summed
     end
-    local cacheKey =
-        string.format("%s:%s:%d:%d:%.4f", kind or "objectives", tostring(questId), uiMapId, #places, summed[2])
+    local isTraced = ns.MapMarksWorld.getGeometry() == "traced"
+    local cacheKey = string.format(
+        "%s:%s:%s:%d:%d:%.4f",
+        isTraced and "t" or "p",
+        kind or "objectives",
+        tostring(questId),
+        uiMapId,
+        #places,
+        summed[2]
+    )
     if areaCache[cacheKey] then
         return areaCache[cacheKey]
     end
@@ -103,17 +136,24 @@ function MinimapPins.composeQuestAreas(questId, places, position, kind)
     end
     local points = ns.MapMarks.composePoints(places, uiMapId)
     if #points == 0 then
-        areaCache[cacheKey] = {}
-        return {}
+        areaCache[cacheKey] = NONE
+        return NONE
+    end
+    -- When drawn as soft shadows or ovals, MinimapAreas only fits ovals from the grouped points and never reads
+    -- traced triangles or edges: skip marching-squares shape tracing and triangulation entirely.
+    if not isTraced then
+        local placed = placePointGroupsInYards(uiMapId, points, world)
+        areaCache[cacheKey] = placed
+        return placed
+    end
+    local function toYards(point) -- the zone map's fractions to the world's yards
+        return { x = world.west - point.x * world.width, y = world.north - point.y * world.height }
     end
     -- The world map's very shapes (worked out once on each zone's own map), fitted onto this zone's map, then put in
     -- the world: the minimap's areas are the map's
     local shapes, isPending = ns.MapMarks.composeFittedShapes(questId, uiMapId, points)
     if isPending then
         ns.MapMarks.isMinimapAwaitingShapes = true -- (drawn again when they are worked out: Areas' job)
-    end
-    local function toYards(point) -- the zone map's fractions to the world's yards
-        return { x = world.west - point.x * world.width, y = world.north - point.y * world.height }
     end
     local placed = {}
     for _, area in ipairs(shapes or {}) do
@@ -459,36 +499,41 @@ end
 ---(only with its objectives shown exactly).
 local function addQuestAreas(choosing, questId, shownStep, spawnPlaces, isActive)
     local position, composedAreas, number = choosing.position, choosing.composedAreas, choosing.numbers[questId]
+    local isAreaShown = ns.MapMarks.hasAreas() and (not ns.settings.shouldShowFocusedAreasOnly or isActive)
     if shownStep and shownStep.circles then
-        for _, circle in ipairs(shownStep.circles) do
-            local area = Rough.getArea(circle)
-            if area and area.continentId == position.continentId then
-                composedAreas[#composedAreas + 1] = {
-                    questId = questId,
-                    number = number,
-                    isFocused = isActive,
-                    isRough = true,
-                    hoverYards = area.hoverYards,
-                    triangles = area.triangles,
-                    edges = area.edges,
-                    points = area.points,
-                    note = ns.L("Somewhere here"),
-                }
+        if isAreaShown then
+            for _, circle in ipairs(shownStep.circles) do
+                local area = Rough.getArea(circle)
+                if area and area.continentId == position.continentId then
+                    composedAreas[#composedAreas + 1] = {
+                        questId = questId,
+                        number = number,
+                        isFocused = isActive,
+                        isRough = true,
+                        hoverYards = area.hoverYards,
+                        triangles = area.triangles,
+                        edges = area.edges,
+                        points = area.points,
+                        note = ns.L("Somewhere here"),
+                    }
+                end
             end
         end
         return
     end
-    for _, area in
-        ipairs(MinimapPins.composeQuestAreas(questId, spawnPlaces or {}, position, shownStep and "found" or nil))
-    do
-        composedAreas[#composedAreas + 1] = {
-            questId = questId,
-            number = number,
-            isFocused = isActive,
-            triangles = area.triangles,
-            edges = area.edges,
-            points = area.points,
-        }
+    if isAreaShown then
+        for _, area in
+            ipairs(MinimapPins.composeQuestAreas(questId, spawnPlaces or {}, position, shownStep and "found" or nil))
+        do
+            composedAreas[#composedAreas + 1] = {
+                questId = questId,
+                number = number,
+                isFocused = isActive,
+                triangles = area.triangles,
+                edges = area.edges,
+                points = area.points,
+            }
+        end
     end
     if not shownStep then
         addPatrolAreas(
@@ -593,16 +638,18 @@ local function addSelectedStart(choosing, quest)
         spawns[index] = copy
     end
     addCandidates(choosing, spawns, spawnMark, true)
-    local composedAreas = choosing.composedAreas
-    for _, area in ipairs(MinimapPins.composeQuestAreas(quest.questId, spawns, choosing.position, "start")) do
-        composedAreas[#composedAreas + 1] = {
-            questId = quest.questId,
-            isFocused = true,
-            color = GIVER_PATROL_COLOR,
-            triangles = area.triangles,
-            edges = area.edges,
-            points = area.points,
-        }
+    if ns.MapMarks.hasAreas() then
+        local composedAreas = choosing.composedAreas
+        for _, area in ipairs(MinimapPins.composeQuestAreas(quest.questId, spawns, choosing.position, "start")) do
+            composedAreas[#composedAreas + 1] = {
+                questId = quest.questId,
+                isFocused = true,
+                color = GIVER_PATROL_COLOR,
+                triangles = area.triangles,
+                edges = area.edges,
+                points = area.points,
+            }
+        end
     end
 end
 

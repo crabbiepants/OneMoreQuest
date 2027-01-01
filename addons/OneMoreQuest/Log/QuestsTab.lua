@@ -52,6 +52,7 @@ local function addFilters(y, counts)
             width = partWidth,
             justify = "CENTER",
             isSingleLine = true,
+            noMeasure = true,
         })
         State.list:addButton(x, y, partWidth, height, selectFilter, filter)
     end
@@ -245,7 +246,7 @@ local function addDropSuggestions(y)
         ns.L("Log %d/%d", count, max),
         left + 4,
         y + 4,
-        { font = "GameFontNormalSmall", color = COLORS.gold, isSingleLine = true }
+        { font = "GameFontNormalSmall", color = COLORS.gold, isSingleLine = true, noMeasure = true }
     )
     -- How full: one thin bar, the full part in the warning colour once nothing is left
     local gaugeLeft = left + 64

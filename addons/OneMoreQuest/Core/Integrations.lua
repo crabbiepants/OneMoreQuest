@@ -62,9 +62,10 @@ local detectReported = {} -- [id] = true once its detect's error was reported
 -- The providers of each kind in play when last worked out, to notice a change no switch made (an addon loaded late,
 -- a detect saying yes at last); and whether a handleChange is on its way for it
 local previousByKind, isChangeQueued = {}, false
--- The providers of each kind in play, worked out once a frame (ns.frameNumber): asked tens of thousands of times as
--- quest lists are worked out
-local activeByKind, activeFrame = {}, nil
+-- The providers of each kind in play, verified once a frame (ns.frameNumber) into a reused scratch buffer so unchanged
+-- frames keep the existing per-kind table with zero allocations
+local activeByKind, activeKindFrame = {}, {}
+local scratchActive = {}
 
 ---Defines a kind: its policy and what its providers must have. Called by the module that reads it, as it loads.
 ---@param name string
@@ -303,15 +304,6 @@ local function isDetected(integration)
     return integration.addon == nil or ns.isAddOnLoaded(integration.addon)
 end
 
----@return boolean isAbsent Its addon is not enabled in the game (not loaded), and its own detect does not find it
----either: it is not in play, whatever its switch says, and comes into play by itself once the addon is enabled
-local function isAbsent(integration)
-    if integration.addon == nil or ns.isAddOnLoaded(integration.addon) then
-        return false
-    end
-    return not (integration.detect and isDetected(integration))
-end
-
 ---@return boolean isReplaced One of OneMoreQuest's own that stands aside: its addon registered itself, and that one
 ---is in play (switched off, stopped or waiting, the built-in carries on rather than leave nothing)
 local function isReplaced(integration)
@@ -325,13 +317,27 @@ end
 function Integrations.getState(integration)
     if isReplaced(integration) then
         return "replaced"
-    elseif isAbsent(integration) then
-        return "absent"
-    elseif not Integrations.isEnabled(integration) then
+    end
+    local isLoaded = integration.addon == nil or ns.isAddOnLoaded(integration.addon)
+    local detected
+    if not isLoaded then
+        if not integration.detect then
+            return "absent"
+        end
+        detected = isDetected(integration)
+        if not detected then
+            return "absent"
+        end
+    end
+    if not Integrations.isEnabled(integration) then
         return "off"
     elseif stopped[integration.id] then
         return "stopped"
-    elseif not isDetected(integration) then
+    end
+    if detected == nil then
+        detected = isDetected(integration)
+    end
+    if not detected then
         return "waiting"
     end
     return "active"
@@ -350,19 +356,23 @@ local function getRank(kindName)
     if not rank then
         local order = ns.settings.integrationOrder and ns.settings.integrationOrder[kindName]
         rank = {}
-        for index, id in ipairs(type(order) == "table" and order or {}) do
-            rank[id] = index
+        if type(order) == "table" then
+            for index, id in ipairs(order) do
+                rank[id] = index
+            end
         end
         rankByKind[kindName] = rank
     end
     return rank
 end
 
----@param isEveryPick boolean? For a "pick" kind, every one in play in order, not the first alone (the settings' order)
----@return table[] providers A kind's providers in play, in order: the player's order, then the providers' own
----(their order field), then as registered. For a "pick" kind, the first alone.
-local function workOutActive(kindName, isEveryPick)
-    local found, rank = {}, getRank(kindName)
+---@param target table? Optional scratch array to fill in place (zero allocations when unchanged)
+---@return table providers Filled array (fresh if target is nil)
+local function fillActive(kindName, isEveryPick, target)
+    local found, rank = target or {}, getRank(kindName)
+    for index = #found, 1, -1 do
+        found[index] = nil
+    end
     for index, integration in ipairs(integrations) do
         local provider = integration.providers[kindName]
         if provider and Integrations.getState(integration) == "active" then
@@ -375,43 +385,55 @@ local function workOutActive(kindName, isEveryPick)
     end
     local kind = kinds[kindName]
     if kind and kind.policy == "pick" and #found > 1 and not isEveryPick then
-        return { found[1] }
+        for index = #found, 2, -1 do
+            found[index] = nil
+        end
     end
     return found
 end
 
----A kind's providers in play differ from the last time they were worked out, though nothing switched them (an
----addon loaded late, a detect saying yes at last): every kind is told, as for a switch, a frame later (not from
----inside the asking).
-local function noticeChange(kindName, active)
-    local previous = previousByKind[kindName]
-    previousByKind[kindName] = active
-    if not previous or isChangeQueued then
-        return
-    end
-    local isSame = #previous == #active
-    for index = 1, #active do
-        if previous[index] ~= active[index] then
-            isSame = false
-            break
-        end
-    end
-    if not isSame then
-        Integrations.queueChange()
-    end
+---@param isEveryPick boolean? For a "pick" kind, every one in play in order, not the first alone (the settings' order)
+---@return table[] providers A kind's providers in play, in order: the player's order, then the providers' own
+---(their order field), then as registered. For a "pick" kind, the first alone.
+local function workOutActive(kindName, isEveryPick)
+    return fillActive(kindName, isEveryPick, nil)
 end
 
----@return table[] providers A kind's providers in play now, in order (to read; kept for the frame)
+---@return boolean isSame Both arrays hold the exact same provider references in order
+local function isSameList(first, second)
+    if #first ~= #second then
+        return false
+    end
+    for index = 1, #first do
+        if first[index] ~= second[index] then
+            return false
+        end
+    end
+    return true
+end
+
+---@return table[] providers A kind's providers in play now, in order (to read; kept across unchanged frames)
 function Integrations.getActive(kindName)
     local frameNumber = ns.frameNumber or 0
-    if frameNumber == 0 or activeFrame ~= frameNumber then
-        activeByKind, activeFrame = {}, frameNumber
+    local cached = activeByKind[kindName]
+    if frameNumber > 0 and cached and activeKindFrame[kindName] == frameNumber then
+        return cached
     end
-    local active = activeByKind[kindName]
-    if not active then
-        active = workOutActive(kindName)
-        activeByKind[kindName] = active
-        noticeChange(kindName, active)
+    fillActive(kindName, false, scratchActive)
+    if cached and isSameList(cached, scratchActive) then
+        activeKindFrame[kindName] = frameNumber
+        return cached
+    end
+    local active = {}
+    for index = 1, #scratchActive do
+        active[index] = scratchActive[index]
+    end
+    activeByKind[kindName] = active
+    activeKindFrame[kindName] = frameNumber
+    local previous = previousByKind[kindName]
+    previousByKind[kindName] = active
+    if previous and not isChangeQueued and not isSameList(previous, active) then
+        Integrations.queueChange()
     end
     return active
 end
@@ -519,7 +541,7 @@ end
 
 ---Something changed which integrations are in play: what was kept is worked out again, and every kind is told.
 function Integrations.handleChange()
-    activeByKind, activeFrame, rankByKind = {}, nil, {}
+    activeByKind, activeKindFrame, rankByKind = {}, {}, {}
     previousByKind = {} -- (what is worked out next is the new start: not a change of its own)
     for _, kind in pairs(kinds) do
         if kind.onChange then
@@ -542,7 +564,7 @@ end
 ---login (a load-on-demand one, or one loaded by hand) may bring its integration into play. Most that load then are the
 ---game's own (its talents, its auction house), which change nothing: nothing kept is forgotten for them.
 function Integrations.recheck()
-    activeByKind, activeFrame = {}, nil
+    activeKindFrame = {}
     for kindName in pairs(kinds) do
         Integrations.getActive(kindName)
     end

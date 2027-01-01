@@ -55,13 +55,26 @@ function NameplateLines.composeCells(want, options, cells)
 end
 
 -- Measures a cell's text: a text of our own, away from every plate (a plate's parts, and what is anchored to them,
--- may not be measured), in the rows' font
+-- may not be measured), in the rows' font. Cached per string until fonts/scale change (Widgets.getMeasureGeneration).
 local measure
+local measuredWidths = {}
+local measuredGeneration = -1
 
 ---@return number width How wide a cell's text is, in the rows' units (0 for none)
 local function measureText(text)
     if text == "" then
         return 0
+    end
+    local gen = ns.Widgets.getMeasureGeneration and ns.Widgets.getMeasureGeneration() or 0
+    if gen ~= measuredGeneration then
+        measuredGeneration = gen
+        for key in pairs(measuredWidths) do
+            measuredWidths[key] = nil
+        end
+    end
+    local cached = measuredWidths[text]
+    if cached ~= nil then
+        return cached
     end
     if not measure then
         local frame = ns.CreateFrame("Frame", nil, UIParent)
@@ -70,7 +83,9 @@ local function measureText(text)
     end
     measure:SetText(text)
     local width = measure:GetStringWidth()
-    return type(width) == "number" and width > 0 and math.ceil(width * COLUMN_SLACK) or #text * 6
+    local result = type(width) == "number" and width > 0 and math.ceil(width * COLUMN_SLACK) or #text * 6
+    measuredWidths[text] = result
+    return result
 end
 
 ---@param cellsList NameplateCells[]
@@ -90,7 +105,7 @@ end
 NameplateLines.LOOK = LOOK
 
 local function createCell(holder, justify)
-    local cell = ns.Widgets.createFontString(holder, "OVERLAY", "GameFontHighlightSmall")
+    local cell = ns.Widgets.remember(ns.Widgets.createFontString(holder, "OVERLAY", "GameFontHighlightSmall"))
     cell:SetJustifyH(justify)
     cell:SetWordWrap(false)
     return cell
@@ -103,12 +118,12 @@ local function getRow(parts, index)
         local holder = parts.holder
         -- The marker's room: an empty texture of a fixed size, which the cells after it and the next row line up
         -- against; the marker's two textures stand on its middle, as large as their kind is
-        local glyph = holder:CreateTexture(nil, "BACKGROUND")
+        local glyph = ns.Widgets.remember(holder:CreateTexture(nil, "BACKGROUND"))
         glyph:SetSize(LOOK.glyphSize, LOOK.glyphSize)
         glyph:SetColorTexture(0, 0, 0, 0)
-        local under = holder:CreateTexture(nil, "ARTWORK", nil, 1)
+        local under = ns.Widgets.remember(holder:CreateTexture(nil, "ARTWORK", nil, 1))
         under:SetPoint("CENTER", glyph, "CENTER", 0, 0)
-        local over = holder:CreateTexture(nil, "OVERLAY", nil, 2)
+        local over = ns.Widgets.remember(holder:CreateTexture(nil, "OVERLAY", nil, 2))
         over:SetPoint("CENTER", glyph, "CENTER", 0, 0)
         row = {
             glyph = glyph,
@@ -134,10 +149,9 @@ end
 ---given a width: it is as wide as its text, so nothing is cut short to "0/..." where the plate draws the font wider
 ---than it was measured off the plate (the game draws text at whole pixels, and a plate is smaller than the screen).
 local function showCell(cell, text, point, glyph, x, color)
-    cell:ClearAllPoints()
     cell:SetText(text)
     cell:SetTextColor(color[1], color[2], color[3])
-    cell:SetPoint(point, glyph, "RIGHT", x, 0)
+    ns.Widgets.place(cell, point, glyph, "RIGHT", x, 0)
     cell:Show()
 end
 
@@ -185,17 +199,16 @@ end
 ---@param anchors NameplateAnchorSet
 local function placeRow(row, previous, anchors, options)
     local glyph, bar = row.glyph, anchors.bar
-    glyph:ClearAllPoints()
     if options.side == "top" then
         if previous then
-            glyph:SetPoint("BOTTOMLEFT", previous.glyph, "TOPLEFT", 0, LOOK.lineGap)
+            ns.Widgets.place(glyph, "BOTTOMLEFT", previous.glyph, "TOPLEFT", 0, LOOK.lineGap)
         else
-            glyph:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, getNameRise(anchors, options))
+            ns.Widgets.place(glyph, "BOTTOMLEFT", bar, "TOPLEFT", 0, getNameRise(anchors, options))
         end
     elseif previous then
-        glyph:SetPoint("TOPLEFT", previous.glyph, "BOTTOMLEFT", 0, -LOOK.lineGap)
+        ns.Widgets.place(glyph, "TOPLEFT", previous.glyph, "BOTTOMLEFT", 0, -LOOK.lineGap)
     else
-        glyph:SetPoint("TOPLEFT", anchors.under or bar, "BOTTOMLEFT", 0, -LOOK.lineMargin / options.scale)
+        ns.Widgets.place(glyph, "TOPLEFT", anchors.under or bar, "BOTTOMLEFT", 0, -LOOK.lineMargin / options.scale)
     end
 end
 

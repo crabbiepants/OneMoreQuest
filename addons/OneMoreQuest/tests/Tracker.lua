@@ -514,7 +514,7 @@ test("an item players make says how to get it: the profession, and the player's 
     expectEqual(text, nil, "no words of a source")
     LibQuestieDB.Item.IdsByName = savedIdsByName
     -- The real table holds the game's crafted items: the troll's blood elixir is alchemy's
-    expectEqual(ns.CraftedItems[3388][1], 171, "Lesser Troll's Blood Elixir is made with Alchemy")
+    expectEqual(ns.Crafting.getRecipe(3388).skillLineId, 171, "Lesser Troll's Blood Elixir is made with Alchemy")
 end)
 
 test("an item a vendor sells or a profession makes is bought or made, not hunted", function()
@@ -1263,4 +1263,104 @@ test("a creature the loot records give an item once in thousands of kills is not
     expectEqual(ns.Drops.isHuntedFrom(5465, 1998), true, "the spider that drops it")
     expectEqual(ns.Drops.isHuntedFrom(5465, 1999), true, "a rare one the database names as a source stays")
     ns.Database.getItemDropChance, ns.Drops.isDroppedBy = savedChance, savedDroppedBy
+end)
+
+test("Tracker tick detects quest area entry while stationary and hover watcher hides at rest", function()
+    local ns, state = createAddon()
+    setQuest(state, 201, false, { killObjective(0, 12) })
+    ns.settings.shouldMarkQuestsHere = true
+    local isInside = false
+    local savedMinimap = _G.C_Minimap
+    _G.C_Minimap = {
+        IsInsideQuestBlob = function()
+            return isInside
+        end,
+    }
+    local savedGetPosition = ns.Geometry.getPlayerPosition
+    local pos = { uiMapId = 1420, continentId = 0, north = 100, west = 200 }
+    ns.Geometry.getPlayerPosition = function()
+        return pos
+    end
+
+    ns.Tracker.create()
+    ns.Tracker.refresh()
+    expectEqual(#ns.Tracker.getQuestsMarkedHere(), 0, "not marked before entering area")
+
+    -- Blob state changing even without coordinate movement marks the quest here
+    isInside = true
+    ns.Tracker.tick()
+    expectEqual(#ns.Tracker.getQuestsMarkedHere(), 1, "entering area marks the quest here")
+
+    -- Hover watcher wakes on wakeWatcher and hides itself when pointer is off
+    local trackerFrame = ns.Tracker.getFrame()
+    local watcherShown = false
+    trackerFrame.watcher.Show = function()
+        watcherShown = true
+    end
+    trackerFrame.watcher.Hide = function()
+        watcherShown = false
+    end
+    trackerFrame.watcher.IsShown = function()
+        return watcherShown
+    end
+    ns.Tracker.wakeWatcher()
+    expectEqual(watcherShown, false, "watchHover hides watcher immediately when pointer is off")
+
+    ns.Geometry.getPlayerPosition = savedGetPosition
+    _G.C_Minimap = savedMinimap
+end)
+
+test(
+    "Gamepad stays lazy on mouse and keyboard and Nameplates guards disabled mouseover and secret dead state",
+    function()
+        local ns = createAddon()
+        if ns.Gamepad and ns.Gamepad.create then
+            ns.Gamepad.create()
+        end
+        expectEqual(_G.OneMoreQuestPadPAD1, nil, "no override buttons created on mouse and keyboard")
+
+        -- Nameplates disabled with scope="mouse": mouseover does not redraw or start watcher
+        ns.settings.shouldShowNameplateIcons = false
+        ns.settings.nameplateScope = "mouse"
+        local redrawCalls = 0
+        local savedRedraw = ns.Nameplates.redraw
+        ns.Nameplates.redraw = function()
+            redrawCalls = redrawCalls + 1
+        end
+        ns.Nameplates.update("nameplate1")
+        -- Secret UnitIsDead value does not error
+        local savedDead, savedSecret = _G.UnitIsDead, _G.issecretvalue
+        _G.UnitIsDead = function()
+            return "secret_dead"
+        end
+        _G.issecretvalue = function(v)
+            return v == "secret_dead"
+        end
+        ns.settings.shouldShowNameplateIcons = true
+        ns.Nameplates.update("nameplate1")
+        expectEqual(redrawCalls, 0, "no spurious redraws occurred")
+
+        _G.UnitIsDead, _G.issecretvalue = savedDead, savedSecret
+        ns.Nameplates.redraw = savedRedraw
+    end
+)
+
+test("UnitTooltip npcQuests reverse index fast-rejects non-quest NPCs and NameplateLines caches widths", function()
+    local ns, state = createAddon()
+    setQuest(state, 201, false, { killObjective(0, 12) })
+    local unrelated = ns.UnitTooltip.compose(999999)
+    expectEqual(#unrelated, 0, "unrelated NPC returns empty immediately")
+    local related = ns.UnitTooltip.compose(5001)
+    expectEqual(#related, 1, "kill target NPC is indexed and returned")
+
+    -- NameplateLines.measureColumns caches width per text and clears on forgetMeasures
+    local cells = { { count = "3/12", chance = "25%" } }
+    local first = ns.NameplateLines.measureColumns(cells, 1)
+    expectEqual(first.count > 0, true, "count width measured")
+    expectEqual(first.chance > 0, true, "chance width measured")
+    local genBefore = ns.Widgets.getMeasureGeneration()
+    ns.Widgets.forgetMeasures()
+    expectEqual(ns.Widgets.getMeasureGeneration(), genBefore + 1, "forgetMeasures bumps generation")
+    local second = ns.NameplateLines.measureColumns(cells, 1)
+    expectEqual(second.count, first.count, "re-measured width matches after generation bump")
 end)

@@ -62,7 +62,14 @@ ns.Integrations.register({
             onDockChanged = function(isDocked)
                 hookMap()
                 local map = WorldMapFrame
-                if isDocked and placed and map and map:IsShown() and not (map.IsMaximized and map:IsMaximized()) then
+                if
+                    isDocked
+                    and placed
+                    and map
+                    and map:IsShown()
+                    and not (map.IsMaximized and map:IsMaximized())
+                    and not (InCombatLockdown and InCombatLockdown())
+                then
                     map:ClearAllPoints()
                     map:SetPoint(unpack(placed))
                 end

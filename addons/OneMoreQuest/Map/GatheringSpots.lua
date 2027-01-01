@@ -22,10 +22,11 @@ local GROW_BACK_SECONDS = 600 -- how long a gathered node's spot is left to the 
 
 local tracked = { herb = false, ore = false }
 local trackedKey = "" -- what is tracked, as text: MinimapPins asks again for the near spots when it changes
-local builds = {} -- [kind] = { grid = { [continentId] = { [cellKey] = { north, west, ... } } }, nextIndex, isDone }
+local builds = {} -- [kind] = { continentId, grid = { [continentId] = { [cellKey] = { north, west, ... } } }, nextIndex, isDone }
 local gathered = {} -- { north, west, untilTime }: spots given back to the marks while their node grows again
 local nodeKinds -- [objectId] = kind (from GatheringNodes, made on first use)
 local builder -- the frame that builds a few objects a frame while it has work
+local NONE = {}
 
 ---Reads which of the two the minimap shows now (the game's tracking menu).
 function GatheringSpots.readTracking()
@@ -84,11 +85,11 @@ local function cellKey(north, west)
     return math.floor(north / CELL_YARDS) * 65536 + math.floor(west / CELL_YARDS)
 end
 
----Files one object's spawns in a grid.
-local function fileObject(grid, objectId)
-    for zoneId, points in pairs(ns.Database.getObjectField(objectId, "spawns") or {}) do
+---Files one object's spawns in a grid (scoped to `onlyContinentId` when provided so other continents are not kept).
+local function fileObject(grid, objectId, onlyContinentId)
+    for zoneId, points in pairs(ns.Database.getObjectField(objectId, "spawns") or NONE) do
         local world = getZoneWorld(zoneId)
-        if world then
+        if world and (not onlyContinentId or world.continentId == onlyContinentId) then
             local cells = grid[world.continentId]
             if not cells then
                 cells = {}
@@ -112,30 +113,37 @@ local function fileObject(grid, objectId)
     end
 end
 
+-- Module-level scratch for Database.passThrough so build(kind, 1) does not allocate a closure per node
+local sliceGrid, sliceNodes, sliceFrom, sliceTo, sliceContinentId
+local function fileSlice()
+    for index = sliceFrom, sliceTo do
+        fileObject(sliceGrid, sliceNodes[index], sliceContinentId)
+    end
+end
+
 ---Works out up to `budget` more of a kind's objects (all of them with no budget). Waits for the database.
+---@param continentId number? When set, only files spawns on this continent (rebuilt if the player changes continent)
 ---@return boolean isDone
-local function build(kind, budget)
+local function build(kind, budget, continentId)
     local state = builds[kind]
-    if not state then
-        state = { grid = {}, nextIndex = 1, isDone = false }
+    if not state or (continentId and state.continentId ~= nil and state.continentId ~= continentId) then
+        state = { continentId = continentId, grid = {}, nextIndex = 1, isDone = false }
         builds[kind] = state
     end
     if state.isDone or not ns.Database.isAvailable() then
         return state.isDone
     end
-    local nodes = ns.GatheringNodes and ns.GatheringNodes[kind] or {}
+    local nodes = ns.GatheringNodes and ns.GatheringNodes[kind] or NONE
     local last = budget and math.min(#nodes, state.nextIndex + budget - 1) or #nodes
-    local function fileSlice()
-        for index = state.nextIndex, last do
-            fileObject(state.grid, nodes[index])
-        end
-    end
+    sliceGrid, sliceNodes, sliceFrom, sliceTo, sliceContinentId =
+        state.grid, nodes, state.nextIndex, last, state.continentId
     -- Scanning every herb/ore spawn passes through so it doesn't evict the active DB cache.
     if ns.Database.passThrough then
         ns.Database.passThrough(fileSlice)
     else
         fileSlice()
     end
+    sliceGrid, sliceNodes = nil, nil
     state.nextIndex = last + 1
     state.isDone = state.nextIndex > #nodes
     return state.isDone
@@ -144,6 +152,28 @@ end
 local function stopBuilder()
     if builder then
         builder:SetScript("OnUpdate", nil)
+    end
+end
+
+local function stepBuilder()
+    -- One kind at a time, one herb or ore after another until the frame's time is spent
+    local startedAt = debugprofilestop and debugprofilestop() or 0
+    for kind, isTracked in pairs(tracked) do
+        while isTracked and not (builds[kind] and builds[kind].isDone) do
+            local continentId = builds[kind] and builds[kind].continentId or nil
+            build(kind, 1, continentId)
+            if
+                not ns.Database.isAvailable()
+                or not debugprofilestop
+                or debugprofilestop() - startedAt >= BUILD_MS_A_FRAME
+            then
+                return
+            end
+        end
+    end
+    stopBuilder()
+    if ns.MinimapPins and ns.MinimapPins.refresh then
+        ns.MinimapPins.refresh()
     end
 end
 
@@ -159,26 +189,7 @@ local function startBuilder()
         return
     end
     builder = builder or CreateFrame("Frame")
-    builder:SetScript("OnUpdate", function()
-        -- One kind at a time, one herb or ore after another until the frame's time is spent
-        local startedAt = debugprofilestop and debugprofilestop() or 0
-        for kind, isTracked in pairs(tracked) do
-            while isTracked and not (builds[kind] and builds[kind].isDone) do
-                build(kind, 1)
-                if
-                    not ns.Database.isAvailable()
-                    or not debugprofilestop
-                    or debugprofilestop() - startedAt >= BUILD_MS_A_FRAME
-                then
-                    return
-                end
-            end
-        end
-        stopBuilder()
-        if ns.MinimapPins and ns.MinimapPins.refresh then
-            ns.MinimapPins.refresh()
-        end
-    end)
+    builder:SetScript("OnUpdate", stepBuilder)
 end
 
 ---Builds every tracked kind's spots at once (the tests, and anything that cannot wait a few frames).
@@ -207,6 +218,20 @@ local function isGathered(north, west, now)
     return false
 end
 
+local function ensureBuildForContinent(kind, continentId)
+    local state = builds[kind]
+    if state and state.isDone and (state.continentId == nil or state.continentId == continentId) then
+        return
+    end
+    if not state or (state.continentId ~= nil and state.continentId ~= continentId) then
+        build(kind, 0, continentId) -- (begun: the builder works it out over the next frames)
+    end
+    -- (and again when its building was left off: the builder stops once the kinds tracked then are done)
+    if not (builder and builder:GetScript("OnUpdate")) then
+        startBuilder()
+    end
+end
+
 ---The spots of the tracked kinds within a distance of a place, into a list made by the caller (north, west,
 ---north, west, ...), emptied first. Nothing when neither is tracked; while the spots are being built, those built.
 ---@return number count How many spots (pairs)
@@ -221,15 +246,10 @@ function GatheringSpots.collectNear(position, yards, out)
     local limit = yards * yards
     local now = GetTime and GetTime() or 0
     local hasGathered = #gathered > 0
+    local continentId = position.continentId
     for kind, isTracked in pairs(tracked) do
-        if isTracked and not (builds[kind] and builds[kind].isDone) then
-            if not builds[kind] then
-                build(kind, 0) -- (begun: the builder works it out over the next frames)
-            end
-            -- (and again when its building was left off: the builder stops once the kinds tracked then are done)
-            if not (builder and builder:GetScript("OnUpdate")) then
-                startBuilder()
-            end
+        if isTracked then
+            ensureBuildForContinent(kind, continentId)
         end
         local cells = isTracked and builds[kind] and builds[kind].grid[position.continentId]
         if cells then
@@ -296,7 +316,7 @@ function GatheringSpots.handleLootOpened()
     for slot = 1, GetNumLootItems() or 0 do
         local guid = GetLootSourceInfo(slot)
         local unitType, objectId
-        if type(guid) == "string" then
+        if not (issecretvalue and issecretvalue(guid)) and type(guid) == "string" then
             unitType, objectId = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
         end
         if unitType == "GameObject" and getNodeKind(tonumber(objectId)) then

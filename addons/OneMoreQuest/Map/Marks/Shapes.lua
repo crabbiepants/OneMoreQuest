@@ -794,7 +794,11 @@ function MapMarks.triangulateLoops(loops)
                 return firstX > secondX
             end)
             for _, hole in ipairs(holes) do
-                outer = joinHole(outer, hole, { outer, unpack(holes) })
+                local others = { outer }
+                for holeIndex = 1, #holes do
+                    others[holeIndex + 1] = holes[holeIndex]
+                end
+                outer = joinHole(outer, hole, others)
                 if not outer then
                     return nil
                 end

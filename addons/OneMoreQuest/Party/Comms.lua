@@ -39,7 +39,24 @@ local answeredHellos = {} -- [player] = when their hello was last answered: a he
 local HELLO_ANSWER_SECONDS = 10
 -- Where a message from the group can come: its own channels, and whispers (answers) from its members
 local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true, WHISPER = true }
+local GROUP_ONLY_EVENTS = { "CHAT_MSG_ADDON", "QUEST_LOG_UPDATE", "QUEST_REMOVED" }
 local eventFrame
+local areGroupEventsRegistered = false
+
+---Registers or unregisters group-only events so Comms does zero event/timer work while solo.
+local function syncGroupEvents(isInGroup)
+    if not eventFrame or areGroupEventsRegistered == isInGroup then
+        return
+    end
+    areGroupEventsRegistered = isInGroup
+    local method = isInGroup and eventFrame.RegisterEvent or eventFrame.UnregisterEvent
+    if not method then
+        return
+    end
+    for _, event in ipairs(GROUP_ONLY_EVENTS) do
+        pcall(method, eventFrame, event)
+    end
+end
 
 ---@return string name A player's name as messages give it: without the realm for the player's own realm
 local function normalizeName(name)
@@ -84,19 +101,23 @@ end
 ---------------------------------------------------------------------------------------------------------------
 -- Sending, paced
 
-local function scheduleFlush(flush)
+local flush
+
+local function runScheduledFlush()
+    isFlushScheduled = false
+    tokens = math.min(tokens + 1, MAX_TOKENS) -- one more message allowed each second
+    flush()
+end
+
+local function scheduleFlush()
     if isFlushScheduled or not C_Timer then
         return
     end
     isFlushScheduled = true
-    C_Timer.After(1, function()
-        isFlushScheduled = false
-        tokens = math.min(tokens + 1, MAX_TOKENS) -- one more message allowed each second
-        flush()
-    end)
+    C_Timer.After(1, runScheduledFlush)
 end
 
-local function flush()
+flush = function()
     while tokens > 0 and #queue > 0 do
         local message = table.remove(queue, 1)
         tokens = tokens - 1
@@ -105,10 +126,8 @@ local function flush()
             pcall(send, message.prefix, message.text, message.channel, message.target)
         end
     end
-    if #queue > 0 then
-        scheduleFlush(flush)
-    elseif tokens < MAX_TOKENS then
-        scheduleFlush(flush) -- keeps refilling until the allowance is whole again
+    if #queue > 0 or tokens < MAX_TOKENS then
+        scheduleFlush() -- keeps refilling until the allowance is whole again
     end
 end
 
@@ -590,8 +609,10 @@ function Comms.handleGroupChange()
     knownMembers = members
     if not next(members) then
         remoteQuests, sentEntries = {}, {}
+        syncGroupEvents(false)
         return
     end
+    syncGroupEvents(true)
     if wasAlone then
         local channel = Comms.getGroupChannel()
         Comms.queueMessage(PREFIX, VERSION .. "|H", channel)
@@ -600,28 +621,42 @@ function Comms.handleGroupChange()
     end
 end
 
-local function handleEvent(_, event, ...)
-    if event == "CHAT_MSG_ADDON" then
-        local prefix, text, channel, sender = ...
-        if normalizeName(sender) == normalizeName(UnitName and UnitName("player")) then
-            return -- the player's own message, echoed back
-        end
-        if prefix == PREFIX then
-            pcall(Comms.handleMessage, text, sender, channel)
-            return
-        end
+local function runScheduledUpdate()
+    isUpdateScheduled = false
+    pcall(Comms.sendChanges)
+end
+
+local function handleAddonMessage(prefix, text, channel, sender)
+    local isOwnPrefix = prefix == PREFIX
+    local matchedProvider
+    if not isOwnPrefix then
         for _, provider in ipairs(ns.Integrations.getActive("partySync")) do
             if prefix == provider.prefix then
-                ns.Integrations.call(provider, "handleMessage", text, channel, sender)
+                matchedProvider = provider
+                break
             end
         end
+        if not matchedProvider then
+            return -- ignore unrelated addon prefixes before normalizing sender/player names
+        end
+    end
+    if normalizeName(sender) == normalizeName(UnitName and UnitName("player")) then
+        return -- the player's own message, echoed back
+    end
+    if isOwnPrefix then
+        pcall(Comms.handleMessage, text, sender, channel)
+        return
+    end
+    ns.Integrations.call(matchedProvider, "handleMessage", text, channel, sender)
+end
+
+local function handleEvent(_, event, ...)
+    if event == "CHAT_MSG_ADDON" then
+        handleAddonMessage(...)
     elseif event == "QUEST_LOG_UPDATE" then
         if not isUpdateScheduled and C_Timer then
             isUpdateScheduled = true
-            C_Timer.After(UPDATE_DELAY_SECONDS, function()
-                isUpdateScheduled = false
-                pcall(Comms.sendChanges)
-            end)
+            C_Timer.After(UPDATE_DELAY_SECONDS, runScheduledUpdate)
         end
     elseif event == "QUEST_REMOVED" then
         pcall(Comms.sendRemoval, (...))
@@ -640,16 +675,14 @@ function Comms.create()
     end
     ns.Integrations.notify("partySync", "create")
     eventFrame = CreateFrame("Frame")
-    for _, event in ipairs({
-        "CHAT_MSG_ADDON",
-        "QUEST_LOG_UPDATE",
-        "QUEST_REMOVED",
-        "GROUP_ROSTER_UPDATE",
-        "PLAYER_ENTERING_WORLD",
-    }) do
-        eventFrame:RegisterEvent(event)
-    end
+    areGroupEventsRegistered = false
+    eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+    eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
     eventFrame:SetScript("OnEvent", handleEvent)
+    -- If logged in already in a group, register group-only events immediately
+    if next(Comms.getGroupMembers()) ~= nil then
+        syncGroupEvents(true)
+    end
 end
 
 Comms.PREFIX = PREFIX

@@ -141,11 +141,7 @@ local function composeSteps(questIds)
     return steps
 end
 
----@return number? index Position of the quest in its chain, nil when it is not part of one; steps done back to
----back count as one
----@return number? total
-function Chain.getStep(questId)
-    local questIds = getLinkedQuestIds(questId)
+local function getStepFromLinked(questId, questIds)
     if #questIds < 2 then
         return nil
     end
@@ -176,6 +172,24 @@ function Chain.getStep(questId)
     return nil
 end
 
+---@return number? index Position of the quest in its chain, nil when it is not part of one; steps done back to
+---back count as one
+---@return number? total
+function Chain.getStep(questId)
+    return getStepFromLinked(questId, getLinkedQuestIds(questId))
+end
+
+local PRE_QUEST_FIELDS = { "preQuestSingle", "preQuestGroup" }
+
+local function isBeforeByLevel(first, second)
+    local firstLevel = ns.Database.getQuestField(first, "questLevel") or 0
+    local secondLevel = ns.Database.getQuestField(second, "questLevel") or 0
+    if firstLevel ~= secondLevel then
+        return firstLevel < secondLevel
+    end
+    return first < second
+end
+
 ---Every quest that comes before this one, following each prerequisite back even where the chain forks or
 ---needs several quests at once, and the quests that follow it. Dalaran Patrols needs both Prison Break In and
 ---Key to the City: both come before Heart of Disruption, two steps later.
@@ -187,13 +201,16 @@ function Chain.getConnectedQuestIds(questId)
     while queue[position] and #earlierQuestIds < MAX_STEPS do
         local current = queue[position]
         position = position + 1
-        for _, field in ipairs({ "preQuestSingle", "preQuestGroup" }) do
-            for _, signedQuestId in ipairs(ns.Database.getQuestField(current, field) or {}) do
-                local previousQuestId = math.abs(signedQuestId) -- (negative: one of several to choose from)
-                if not seen[previousQuestId] then
-                    seen[previousQuestId] = true
-                    earlierQuestIds[#earlierQuestIds + 1] = previousQuestId
-                    queue[#queue + 1] = previousQuestId
+        for _, field in ipairs(PRE_QUEST_FIELDS) do
+            local list = ns.Database.getQuestField(current, field)
+            if list then
+                for _, signedQuestId in ipairs(list) do
+                    local previousQuestId = math.abs(signedQuestId) -- (negative: one of several to choose from)
+                    if not seen[previousQuestId] then
+                        seen[previousQuestId] = true
+                        earlierQuestIds[#earlierQuestIds + 1] = previousQuestId
+                        queue[#queue + 1] = previousQuestId
+                    end
                 end
             end
         end
@@ -255,15 +272,7 @@ local function getStepsNeeded(questId)
     if isAnyEnough and #own > 1 then
         own = { own[1] }
     end
-    local function getLevel(listedQuestId)
-        return ns.Database.getQuestField(listedQuestId, "questLevel") or 0
-    end
-    table.sort(own, function(first, second)
-        if getLevel(first) ~= getLevel(second) then
-            return getLevel(first) < getLevel(second)
-        end
-        return first < second
-    end)
+    table.sort(own, isBeforeByLevel)
     return own
 end
 
@@ -318,11 +327,13 @@ function Chain.getPreviousQuestIds(questId)
     local isSingle = type(single) == "table" and #single > 0
     local list = isSingle and single or ns.Database.getQuestField(questId, "preQuestGroup")
     local questIds, seen = {}, { [questId] = true }
-    for _, signedQuestId in ipairs(type(list) == "table" and list or {}) do
-        local previousQuestId = math.abs(signedQuestId)
-        if not seen[previousQuestId] then
-            seen[previousQuestId] = true
-            questIds[#questIds + 1] = previousQuestId
+    if type(list) == "table" then
+        for _, signedQuestId in ipairs(list) do
+            local previousQuestId = math.abs(signedQuestId)
+            if not seen[previousQuestId] then
+                seen[previousQuestId] = true
+                questIds[#questIds + 1] = previousQuestId
+            end
         end
     end
     return questIds, isSingle and #questIds > 1
@@ -339,34 +350,55 @@ function Chain.getNextQuestIds(questId)
         seen[laterQuestId], isNameListed[get(laterQuestId, "name") or ""] = true, true
         questIds[1] = laterQuestId
     end
-    local followUps = ns.Availability and ns.Availability.getFollowUps and ns.Availability.getFollowUps(questId)
-    followUps = type(followUps) == "table" and { unpack(followUps) } or {}
-    table.sort(followUps) -- (the same one of a quest's versions whatever order the index was built in)
-    for _, followUpQuestId in ipairs(followUps) do
-        local name = get(followUpQuestId, "name")
-        -- A quest in several versions (one a profession, one a battleground bracket) is one quest opened
-        if
-            not seen[followUpQuestId]
-            and name
-            and not isNameListed[name]
-            and ns.Availability.isForRaceAndClass(followUpQuestId)
-            and isOneOf(Chain.getPreviousQuestIds(followUpQuestId), questId)
-        then
-            seen[followUpQuestId], isNameListed[name] = true, true
-            questIds[#questIds + 1] = followUpQuestId
+    local rawFollowUps = ns.Availability and ns.Availability.getFollowUps and ns.Availability.getFollowUps(questId)
+    if type(rawFollowUps) == "table" and #rawFollowUps > 0 then
+        local followUps = {}
+        for index = 1, #rawFollowUps do
+            followUps[index] = rawFollowUps[index]
+        end
+        table.sort(followUps) -- (the same one of a quest's versions whatever order the index was built in)
+        for _, followUpQuestId in ipairs(followUps) do
+            local name = get(followUpQuestId, "name")
+            -- A quest in several versions (one a profession, one a battleground bracket) is one quest opened
+            if
+                not seen[followUpQuestId]
+                and name
+                and not isNameListed[name]
+                and ns.Availability.isForRaceAndClass(followUpQuestId)
+                and isOneOf(Chain.getPreviousQuestIds(followUpQuestId), questId)
+            then
+                seen[followUpQuestId], isNameListed[name] = true, true
+                questIds[#questIds + 1] = followUpQuestId
+            end
         end
     end
-    local function getLevel(listedQuestId)
-        return get(listedQuestId, "questLevel") or 0
-    end
-    table.sort(questIds, function(first, second)
-        local firstLevel, secondLevel = getLevel(first), getLevel(second)
-        if firstLevel ~= secondLevel then
-            return firstLevel < secondLevel
-        end
-        return first < second
-    end)
+    table.sort(questIds, isBeforeByLevel)
     return questIds
+end
+
+---@return number? chainIndex, number? chainTotal, number[] unlockIds, number[] requiredIds
+---Computes step position, unlocked quests, and required quests in a single chain traversal instead of three.
+function Chain.getQuestLinks(questId)
+    local linked = getLinkedQuestIds(questId)
+    local chainIndex, chainTotal = getStepFromLinked(questId, linked)
+    local isLinked = {}
+    for _, linkedQuestId in ipairs(linked) do
+        isLinked[linkedQuestId] = true
+    end
+    local unlockIds = {}
+    for _, nextQuestId in ipairs(Chain.getNextQuestIds(questId)) do
+        if not isLinked[nextQuestId] and not ns.QuestState.isTurnedIn(nextQuestId) then
+            unlockIds[#unlockIds + 1] = nextQuestId
+        end
+    end
+    local requiredIds = {}
+    local previousQuestIds = Chain.getPreviousQuestIds(questId)
+    for _, previousQuestId in ipairs(previousQuestIds) do
+        if not isLinked[previousQuestId] then
+            requiredIds[#requiredIds + 1] = previousQuestId
+        end
+    end
+    return chainIndex, chainTotal, unlockIds, requiredIds
 end
 
 ---@return number[] questIds The quests this one opens that are not shown as its chain and are still to do: what

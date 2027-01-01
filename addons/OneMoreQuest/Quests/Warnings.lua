@@ -175,7 +175,7 @@ function Warnings.getDropSuggestions()
         player = ns.Availability.getPlayer(),
         modelPlayer = modelPlayer,
         playerContinent = getContinentMapId(modelPlayer.zoneId),
-        book = ns.Chronicle and ns.Chronicle.getBook(),
+        book = ns.Chronicle and ns.Chronicle.getBookRaw(),
         now = ns.Chronicle and ns.Chronicle.getNow() or 0,
     }
     local candidates = {}

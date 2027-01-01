@@ -772,6 +772,18 @@ local function ensureItemParts(button)
     button.badgeBang:SetPoint("CENTER", button.badgeEdge, "CENTER", 0, 0)
 end
 
+local function handleMarkEnter(self)
+    showTooltip(self)
+    -- A quest giver who walks about: their path while pointed at
+    if self.mark and self.mark.kind == "giver" and self.mark.questId then
+        MapMarks.showHoverPatrols(self.mark.questId)
+    end
+end
+
+local function handleMarkLeave()
+    GameTooltip:Hide()
+    MapMarks.hideHoverPatrols()
+end
 -- The parts of a mark that a look may show, each hidden before the mark is dressed (those made so far)
 local MARK_PARTS = {
     "edge",
@@ -824,17 +836,8 @@ function MapMarks.createMarkButton(parent)
     button.entranceIcon:SetPoint("CENTER", button, "CENTER", 0, 0)
     button.orbiting = {}
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    button:SetScript("OnEnter", function(self)
-        showTooltip(self)
-        -- A quest giver who walks about: their path while pointed at
-        if self.mark and self.mark.kind == "giver" and self.mark.questId then
-            MapMarks.showHoverPatrols(self.mark.questId)
-        end
-    end)
-    button:SetScript("OnLeave", function()
-        GameTooltip:Hide()
-        MapMarks.hideHoverPatrols()
-    end)
+    button:SetScript("OnEnter", handleMarkEnter)
+    button:SetScript("OnLeave", handleMarkLeave)
     button:SetScript("OnClick", handleClick)
     return button
 end
@@ -1147,7 +1150,8 @@ function MapMarks.chooseOrbitAngles(mark, center, pinRects)
     end
     radius = baseRadius
     -- No room for them all on free spots: as many as fit there, the rest wherever is left
-    for _, isFreeOnly in ipairs({ true, false }) do
+    for pass = 1, 2 do
+        local isFreeOnly = pass == 1
         for _, gap in ipairs(ORBIT_GAPS) do
             for spot = 0, ORBIT_SPOTS - 1 do
                 if #taken < count and isApart(spot, gap) and (not isFreeOnly or isFree(spot)) then

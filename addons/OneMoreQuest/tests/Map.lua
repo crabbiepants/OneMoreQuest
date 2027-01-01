@@ -3770,3 +3770,174 @@ test("with the kept drawing chosen, the map's drawing still draws in every look,
     ns.MapMarks.draw(WorldMapFrame)
     expectEqual(ns.MapMarks.getDrawn(WorldMapFrame).isPinned, false, "the other drawing chosen again: as before")
 end)
+
+test("minimap skips marching-squares shape tracing in soft/ovals geometry and when areas are off", function()
+    local ns, state = createAddon()
+    setQuest(state, 201, false, { killObjective(5, 12) })
+    ns.Tracker.create()
+    ns.Focus.set(nil)
+    local tracedCalls = 0
+    local origShape = ns.MapMarks.composeAreaShape
+    ns.MapMarks.composeAreaShape = function(...)
+        tracedCalls = tracedCalls + 1
+        return origShape(...)
+    end
+    local pos = ns.Geometry.getPlayerPosition()
+    local areaId = ns.Database.getAreaId(pos.uiMapId)
+    local spreadPlaces = {
+        { zoneId = areaId, groupZoneId = areaId, x = 40, y = 40 },
+        { zoneId = areaId, groupZoneId = areaId, x = 44, y = 40 },
+        { zoneId = areaId, groupZoneId = areaId, x = 48, y = 40 },
+        { zoneId = areaId, groupZoneId = areaId, x = 44, y = 46 },
+    }
+    -- Soft geometry (default in live frames): only grouped points, no composeAreaShape call
+    ns.MapMarksWorld.geometryForced = "soft"
+    local softAreas = ns.MinimapPins.composeQuestAreas(201, spreadPlaces, pos)
+    expectEqual(tracedCalls, 0, "soft geometry does not run marching-squares composeAreaShape")
+    expectEqual(#softAreas > 0 and #softAreas[1].points > 0, true, "soft geometry still returns grouped points")
+    expectEqual(#softAreas[1].triangles, 0, "soft geometry returns no unused triangles")
+    -- Traced geometry queues shape tracing for the same places (cache keyed by mode, no collision with soft)
+    ns.MapMarks.isMinimapAwaitingShapes = false
+    ns.MapMarksWorld.geometryForced = "traced"
+    ns.MinimapPins.composeQuestAreas(201, spreadPlaces, pos)
+    expectEqual(
+        tracedCalls > 0 or ns.MapMarks.isMinimapAwaitingShapes == true,
+        true,
+        "traced geometry runs or queues composeAreaShape and does not collide with soft cache"
+    )
+    -- Area style "none": MinimapPins.compose skips quest areas (no tracing even in traced mode)
+    tracedCalls = 0
+    ns.settings.areaStyle = "none"
+    local _, _, noneAreas = ns.MinimapPins.compose(200)
+    expectEqual(tracedCalls, 0, "areaStyle none skips quest area computation")
+    expectEqual(#noneAreas, 0, "no quest areas composed when areaStyle is none")
+    -- Focused-only areas: non-focused quest skips area computation
+    ns.settings.areaStyle = "filled"
+    ns.settings.shouldShowFocusedAreasOnly = true
+    local _, _, unfocusedAreas = ns.MinimapPins.compose(200)
+    expectEqual(tracedCalls, 0, "shouldShowFocusedAreasOnly skips unfocused quest areas")
+    expectEqual(#unfocusedAreas, 0, "no unfocused areas composed")
+    ns.MapMarksWorld.geometryForced = nil
+    ns.MapMarks.composeAreaShape = origShape
+end)
+
+test("MapMarks.makeSpareButtons respects shouldShowMapPins and World.isOn", function()
+    local ns = createAddon()
+    ns.MapMarksWorld.isForced = true
+    ns.settings.shouldShowMapPins = false
+    expectEqual(
+        ns.MapMarks.makeSpareButtons(WorldMapFrame, 2, true),
+        false,
+        "no spare buttons created when map pins are disabled"
+    )
+    expectEqual(#ns.MapMarksState.pools.marks, 0, "mark pool remains empty")
+    ns.settings.shouldShowMapPins = true
+    ns.MapMarksWorld.isForced = false
+    expectEqual(
+        ns.MapMarks.makeSpareButtons(WorldMapFrame, 2, true),
+        false,
+        "no spare buttons created when classic renderer is active"
+    )
+    ns.MapMarksWorld.isForced = nil
+end)
+
+test("GatheringSpots.handleLootOpened ignores secret loot source GUIDs", function()
+    local ns = createAddon()
+    local savedNum, savedSource, savedSecret = GetNumLootItems, GetLootSourceInfo, issecretvalue
+    GetNumLootItems = function()
+        return 1
+    end
+    GetLootSourceInfo = function()
+        return "GameObject-0-1-1-1-1618-00000001"
+    end
+    issecretvalue = function()
+        return true
+    end
+    -- Ensure tracking is non-empty so handleLootOpened reaches the GUID check
+    local savedMinimap = C_Minimap
+    C_Minimap = {
+        GetNumTrackingTypes = function()
+            return 1
+        end,
+        GetTrackingInfo = function()
+            return { active = true, spellID = 2383 }
+        end,
+    }
+    ns.GatheringSpots.readTracking()
+    ns.GatheringSpots.handleLootOpened()
+    GetNumLootItems, GetLootSourceInfo, issecretvalue, C_Minimap = savedNum, savedSource, savedSecret, savedMinimap
+end)
+
+test("MapDock.openMap and toggle respect InCombatLockdown", function()
+    local ns = createAddon()
+    ns.MapDock.create()
+    local shownCalls, hiddenCalls = 0, 0
+    local savedShow, savedHide, savedCombat = ShowUIPanel, HideUIPanel, InCombatLockdown
+    ShowUIPanel = function()
+        shownCalls = shownCalls + 1
+    end
+    HideUIPanel = function()
+        hiddenCalls = hiddenCalls + 1
+    end
+    InCombatLockdown = function()
+        return true
+    end
+    WorldMapFrame:Hide()
+    ns.MapDock.openMap()
+    expectEqual(shownCalls, 0, "openMap does not call ShowUIPanel in combat")
+    WorldMapFrame:Show()
+    ns.MapDock.toggle()
+    expectEqual(hiddenCalls, 0, "toggle does not call HideUIPanel in combat")
+    ShowUIPanel, HideUIPanel, InCombatLockdown = savedShow, savedHide, savedCombat
+end)
+
+test("MinimapAreas uses fillCanvas for soft areas on a square non-rotating minimap", function()
+    local ns, state = createAddon()
+    state.playerX, state.playerY = 0.6, 0.5
+    setQuest(state, 201, false, { killObjective(5, 12) })
+    ns.Tracker.create()
+    ns.Focus.set(201)
+    ns.settings.areaGeometry = "soft"
+    ns.settings.areaStyle = "filled"
+    local savedShape = GetMinimapShape
+    GetMinimapShape = function()
+        return "SQUARE"
+    end
+    ns.MinimapPins.create()
+    ns.MinimapPins.refresh()
+    expectEqual(ns.MinimapPins.shared.lastMove.isAreaCanvas, true, "soft mode uses fillCanvas on square minimap")
+    expectEqual(
+        ns.MinimapPins.shared.fillCanvas ~= nil and ns.MinimapPins.shared.fillCanvas.isShownNow,
+        true,
+        "fillCanvas is shown"
+    )
+    GetMinimapShape = savedShape
+end)
+
+test(
+    "MinimapPins.turnArrow skips GetPlayerFacing on a rotating minimap and Ovals.getRing picks closest ring",
+    function()
+        local ns = createAddon()
+        local facingCalls = 0
+        local savedFacing, savedCVar = GetPlayerFacing, GetCVar
+        GetPlayerFacing = function()
+            facingCalls = facingCalls + 1
+            return 1.25
+        end
+        GetCVar = function(name)
+            if name == "rotateMinimap" then
+                return "1"
+            end
+            return savedCVar and savedCVar(name)
+        end
+        ns.MinimapPins.create()
+        facingCalls = 0
+        ns.MinimapPins.turnArrow()
+        expectEqual(facingCalls, 0, "turnArrow does not call GetPlayerFacing when minimap rotates")
+        GetPlayerFacing, GetCVar = savedFacing, savedCVar
+        local thinRing = ns.MapMarksOvals.getRing(512, 2)
+        local thickRing = ns.MapMarksOvals.getRing(16, 2)
+        expectEqual(thinRing:find("AreaEdge1", 1, true) ~= nil, true, "large oval picks finest ring")
+        expectEqual(thickRing:find("AreaEdge6", 1, true) ~= nil, true, "small oval picks thickest ring")
+    end
+)

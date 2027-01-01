@@ -27,11 +27,15 @@ local function getGameFocus()
     return questId and questId > 0 and ns.QuestState.isInLog(questId) and questId or nil
 end
 
----@return string key The player's character, for what each character keeps of its own
+---@return string key The player's character (with Forever surname when present), and the older first-name key
 local function getCharacterKey()
+    if ns.getCharacterKey then
+        return ns.getCharacterKey()
+    end
     local name = UnitName and UnitName("player") or "?"
     local realm = GetRealmName and GetRealmName() or "?"
-    return tostring(name) .. "-" .. tostring(realm)
+    local key = tostring(name) .. "-" .. tostring(realm)
+    return key, key
 end
 
 ---@return number? questId The quest the player picked, whether or not it can be shown right now
@@ -57,7 +61,11 @@ local function follow(questId)
     end
     formerQuestId, changedAt = pickedQuestId, getNow()
     pickedQuestId = questId
-    ns.settings.focusedQuestIds[getCharacterKey()] = questId
+    local key, oldKey = getCharacterKey()
+    ns.settings.focusedQuestIds[key] = questId
+    if key ~= oldKey then
+        ns.settings.focusedQuestIds[oldKey] = nil
+    end
     ns.emit("FOCUS_CHANGED", questId)
 end
 
@@ -74,7 +82,13 @@ end
 ---The focus the game has (its super-tracked quest) wins, so a quest focused while this addon was off is kept; this
 ---addon's own memory of it is for when the game has none.
 function Focus.create()
-    pickedQuestId = getGameFocus() or ns.settings.focusedQuestIds[getCharacterKey()]
+    local key, oldKey = getCharacterKey()
+    local saved = ns.settings.focusedQuestIds[key]
+    if saved == nil and key ~= oldKey and ns.settings.focusedQuestIds[oldKey] ~= nil then
+        saved = ns.settings.focusedQuestIds[oldKey]
+        ns.settings.focusedQuestIds[key], ns.settings.focusedQuestIds[oldKey] = saved, nil
+    end
+    pickedQuestId = getGameFocus() or saved
 end
 
 ---The game's own focus changed (its quest log, its map, or another addon): this one follows, so both always agree.

@@ -49,18 +49,28 @@ local function hasBit(mask, bit)
     return bit ~= nil and bit > 0 and math.floor(mask / bit) % 2 == 1
 end
 
+local cachedPlayer, cachedPlayerFrame
+
 ---@param unit string? The character to describe, "player" when nil: a party member is judged the same way
 ---@return { level: number, raceMask: number?, classMask: number? } player
 function Availability.getPlayer(unit)
     unit = unit or "player"
+    local frameNumber = ns.frameNumber
+    if unit == "player" and frameNumber > 0 and cachedPlayerFrame == frameNumber and cachedPlayer then
+        return cachedPlayer
+    end
     local _, _, raceId = UnitRace(unit)
     local _, classKey = UnitClass(unit)
-    return {
+    local player = {
         level = UnitLevel(unit) or 1,
         unit = unit,
         raceMask = ns.Database.getRaceMask(raceId),
         classMask = ns.Database.getClassMask(classKey),
     }
+    if unit == "player" and frameNumber > 0 then
+        cachedPlayer, cachedPlayerFrame = player, frameNumber
+    end
+    return player
 end
 
 ---@return number levels How many levels below a character a quest still counts ("green"): one more below and it is
@@ -164,9 +174,12 @@ local function isDoneOrChosenOther(questId)
     if isDone(questId) then
         return true
     end
-    for _, otherQuestId in ipairs(ns.Database.getQuestField(questId, "exclusiveTo") or {}) do
-        if isDone(otherQuestId) then
-            return true
+    local exclusives = ns.Database.getQuestField(questId, "exclusiveTo")
+    if exclusives then
+        for _, otherQuestId in ipairs(exclusives) do
+            if isDone(otherQuestId) then
+                return true
+            end
         end
     end
     return false
@@ -204,8 +217,9 @@ local function hasReputation(requirement, isMinimum)
     return faction.currentStanding < requirement[2]
 end
 
----@return number rank The character's rank in a skill line, such as a profession; 0 when it is not learnt
-function Availability.getSkillRank(skillId)
+local skillRanks -- [skillId] = rank, cached while frames run and cleared on SKILL_LINES_CHANGED
+
+local function readSkillRank(skillId)
     -- The skill lines of the character sheet, as this client's own Skills panel reads them
     if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
         local isRead, info = pcall(C_SkillInfo.GetSkillLineInfoByID, skillId)
@@ -214,8 +228,8 @@ function Availability.getSkillRank(skillId)
         end
     end
     if C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo then
-        for index = 1, C_SkillInfo.GetNumSkillLines() or 0 do
-            local info = C_SkillInfo.GetSkillLineInfo(index)
+        for skillIndex = 1, C_SkillInfo.GetNumSkillLines() or 0 do
+            local info = C_SkillInfo.GetSkillLineInfo(skillIndex)
             if type(info) == "table" and info.skillID == skillId and not info.isHeader then
                 return info.rank or 0
             end
@@ -225,6 +239,22 @@ function Availability.getSkillRank(skillId)
     local getProfession = C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID
     local profession = getProfession and getProfession(skillId)
     return type(profession) == "table" and profession.skillLevel or 0
+end
+
+---@return number rank The character's rank in a skill line, such as a profession; 0 when it is not learnt
+function Availability.getSkillRank(skillId)
+    if ns.frameNumber == 0 or not skillId then
+        return readSkillRank(skillId)
+    end
+    if not skillRanks then
+        skillRanks = {}
+    end
+    local known = skillRanks[skillId]
+    if known == nil then
+        known = readSkillRank(skillId)
+        skillRanks[skillId] = known
+    end
+    return known
 end
 
 local function hasSkill(requirement)
@@ -335,9 +365,17 @@ Availability.isLeftOutBySettings = isLeftOutBySettings
 ---@return boolean isUnreachable The quest is given only by creatures the character cannot deal with: of the other
 ---faction, or out of reach in its capitals (no object or item starts it either)
 local function isGivenOnlyByUnfriendly(questId)
-    local startedBy = ns.Database.getQuestField(questId, "startedBy") or {}
-    local starterNpcIds = startedBy[1] or {}
-    if #starterNpcIds == 0 or #(startedBy[2] or {}) > 0 or #(startedBy[3] or {}) > 0 then
+    local startedBy = ns.Database.getQuestField(questId, "startedBy")
+    if not startedBy then
+        return false
+    end
+    local starterNpcIds = startedBy[1]
+    if
+        not starterNpcIds
+        or #starterNpcIds == 0
+        or (startedBy[2] and #startedBy[2] > 0)
+        or (startedBy[3] and #startedBy[3] > 0)
+    then
         return false
     end
     for _, npcId in ipairs(starterNpcIds) do
@@ -380,8 +418,27 @@ local function getExclusion(questId, player)
     return nil
 end
 
+---Fast boolean equivalent of getExclusion(questId, player) == nil: checks cheap, high-selectivity filters
+---(hidden/missing, race, class, event) before expensive tag/NPC-friendliness lookups. getExclusion() keeps its
+---original diagnostic order for missed-quest developer reports.
 local function isForCharacter(questId, player)
-    return getExclusion(questId, player) == nil
+    local isHidden = ns.HiddenQuests[questId] or ns.UnlistedQuests[questId]
+    if isHidden and not ns.Events.isQuestOffered(questId) then
+        return false
+    end
+    if ns.QuestState.isMissingFromGame(questId) then
+        return false
+    end
+    if not isRaceAllowed(questId, player) or not isClassAllowed(questId, player) then
+        return false
+    end
+    if ns.Events.isEventQuest(questId) and not ns.Events.isQuestOffered(questId) then
+        return false
+    end
+    if isLeftOutBySettings(questId) then
+        return false
+    end
+    return not isGivenOnlyByUnfriendly(questId)
 end
 Availability.isForCharacter = isForCharacter
 
@@ -438,8 +495,11 @@ function Availability.getChainLead(questId, player, kind)
         if nextInChain ~= 0 then
             nextQuestIds[1] = nextInChain
         end
-        for _, followUpQuestId in ipairs(index and index.followUps[current.questId] or {}) do
-            nextQuestIds[#nextQuestIds + 1] = followUpQuestId
+        local followUps = index and index.followUps[current.questId]
+        if followUps then
+            for _, followUpQuestId in ipairs(followUps) do
+                nextQuestIds[#nextQuestIds + 1] = followUpQuestId
+            end
         end
         for _, nextQuestId in ipairs(nextQuestIds) do
             if not seen[nextQuestId] and current.depth < MAX_LEAD_STEPS then
@@ -564,9 +624,12 @@ local function getClosingQuest(questId)
             return field, otherQuestId
         end
     end
-    for _, exclusiveQuestId in ipairs(get(questId, "exclusiveTo") or {}) do
-        if isTaken(exclusiveQuestId) then
-            return "exclusiveTo", exclusiveQuestId
+    local exclusives = get(questId, "exclusiveTo")
+    if exclusives then
+        for _, exclusiveQuestId in ipairs(exclusives) do
+            if isTaken(exclusiveQuestId) then
+                return "exclusiveTo", exclusiveQuestId
+            end
         end
     end
     for _, field in ipairs(CLOSED_WHEN_DONE) do
@@ -616,15 +679,6 @@ local function meetsCharacterRequirements(questId)
     return not get(questId, "requiredRanks") -- a rare requirement the addon cannot check yet (one quest)
 end
 
-local function isEligibleApartFromLevel(questId, player)
-    if isTaken(questId) or not isForCharacter(questId, player) then
-        return false
-    end
-    return not isClosedByOtherQuest(questId)
-        and haveEarlierQuestsOpened(questId)
-        and meetsCharacterRequirements(questId)
-end
-
 ---@return number level The level a quest asks for. With none in the database (a gap in the data, not "anyone
 ---may take it") the quest's own level stands in, as Questie does; otherwise level 40 quests would be offered to a
 ---level 9 character.
@@ -649,12 +703,22 @@ end
 ---@return boolean isEligible The player can pick the quest up now
 ---@return number? availableAtLevel Set instead when only a few levels are missing
 local function computeEligible(questId, player)
-    if not isEligibleApartFromLevel(questId, player) or isAboveMaxLevel(questId, player) then
+    if isTaken(questId) or not isForCharacter(questId, player) or isAboveMaxLevel(questId, player) then
         return false
     end
     local requiredLevel = getRequiredLevel(questId)
+    if requiredLevel > player.level + UPCOMING_LEVELS then
+        return false
+    end
+    if
+        isClosedByOtherQuest(questId)
+        or not haveEarlierQuestsOpened(questId)
+        or not meetsCharacterRequirements(questId)
+    then
+        return false
+    end
     if requiredLevel > player.level then
-        return false, requiredLevel - player.level <= UPCOMING_LEVELS and requiredLevel or nil
+        return false, requiredLevel
     end
     -- Its giver left it out of what they offered when talked to: the game knows of a condition the data lacks
     if ns.GameOffers.getRefusal(questId) then
@@ -1070,7 +1134,11 @@ local function handleIndexBuilt(newIndex)
     -- index says what each answer follows, and where the character stands now is noted
     eligibility, chainLeads = {}, {}
     changeCount = changeCount + 1
-    settleCharacterChanges(true)
+    if ns.Database.passThrough then
+        ns.Database.passThrough(settleCharacterChanges, true)
+    else
+        settleCharacterChanges(true)
+    end
     startWarmUp()
     local callbacks = readyCallbacks
     readyCallbacks = {}
@@ -1179,9 +1247,15 @@ end
 ---class's, is no choice of theirs.
 local function countVersions(questId, englishTitle, player)
     local count = 1
-    for _, otherQuestId in ipairs(ns.Database.getQuestField(questId, "exclusiveTo") or {}) do
-        if ns.Database.getQuestField(otherQuestId, "name") == englishTitle and isForCharacter(otherQuestId, player) then
-            count = count + 1
+    local exclusives = ns.Database.getQuestField(questId, "exclusiveTo")
+    if exclusives then
+        for _, otherQuestId in ipairs(exclusives) do
+            if
+                ns.Database.getQuestField(otherQuestId, "name") == englishTitle
+                and isForCharacter(otherQuestId, player)
+            then
+                count = count + 1
+            end
         end
     end
     return count
@@ -1205,10 +1279,14 @@ end
 ---The fields of a quest started by an item: the item, the creature named as its source, the zone it is found in.
 local function addItemSource(quest, itemSource)
     quest.startType = "item"
-    -- Named by the creature worth hunting for it (Drops), else the database's first source
-    quest.starterName = (ns.Drops.getHuntedSource(itemSource.itemId) or {}).name
-        or itemSource.sourceName
-        or quest.starterName
+    -- Named by the creature worth hunting for it (Drops), else the database's first source. When only one creature
+    -- drops the item (not a world drop), its name is already itemSource.sourceName, avoiding decoding QuestieDB's
+    -- full item drop table on login for single-mob item starts.
+    local hunted
+    if itemSource.isWorldDrop or (itemSource.npcDropCount or 2) > 1 then
+        hunted = ns.Drops.getHuntedSource(itemSource.itemId)
+    end
+    quest.starterName = (hunted and hunted.name) or itemSource.sourceName or quest.starterName
     quest.itemName, quest.itemId = itemSource.itemName, itemSource.itemId
     quest.isItemInBags = itemSource.isWorldDrop -- a world drop is listed only once looted
     if itemSource.places[1] then
@@ -1256,8 +1334,7 @@ local function composeQuest(questId, zoneId, isHandedInHere, player, position, i
         quest.places = allPlaces
     end
     quest.finisherPlace = getFirstFinisherPlace(finisherPlaces)
-    quest.chainIndex, quest.chainTotal = ns.Chain.getStep(questId)
-    quest.unlockIds, quest.requiredIds = ns.Chain.getUnlockedQuestIds(questId), ns.Chain.getRequiredQuestIds(questId)
+    quest.chainIndex, quest.chainTotal, quest.unlockIds, quest.requiredIds = ns.Chain.getQuestLinks(questId)
     quest.instantStepIds = Availability.getInstantSteps(questId)
     quest.versionCount = countVersions(questId, englishTitle, player)
     quest.stepsText = composeStepsText(quest)
@@ -1503,9 +1580,9 @@ local UNLOCK_RANK_LEVEL, UNLOCK_RANK_OTHER = 100, 200
 ---@return string text
 ---@return number rank How near it is to unlocking, smaller is nearer: the quests to do first (half a step more
 ---when the first of them cannot be taken yet either), then levels to go, then anything else
-function Availability.describeUnlock(questId, blocker, player)
+function Availability.describeUnlock(questId, blocker, player, leadInIds)
     if blocker.kind == "quest" then
-        local leadInIds = Availability.getLeadIns(questId, player)
+        leadInIds = leadInIds or Availability.getLeadIns(questId, player)
         local firstQuestId = leadInIds[1] or blocker.questId
         local firstName = ns.QuestText.getQuestName(firstQuestId)
             or ns.Database.getQuestField(firstQuestId, "name")
@@ -1531,13 +1608,13 @@ end
 ---or anything else ("other": a reputation, a profession, a quest that is itself out of reach). The Available list
 ---groups the quests not yet to be had by it.
 ---@return { kind: "log"|"take"|"level"|"other", questId: number?, level: number?, text: string?, stepCount: number } root
-function Availability.getUnlockRoot(questId, blocker, player)
+function Availability.getUnlockRoot(questId, blocker, player, leadInIds)
     if blocker.kind == "level" then
         return { kind = "level", level = blocker.level, stepCount = 0 }
     elseif blocker.kind ~= "quest" then
         return { kind = "other", text = blocker.text, stepCount = 0 }
     end
-    local leadInIds = Availability.getLeadIns(questId, player)
+    leadInIds = leadInIds or Availability.getLeadIns(questId, player)
     local firstQuestId = leadInIds[1] or blocker.questId
     local stepCount = math.max(#leadInIds, 1)
     if ns.QuestState.isInLog(firstQuestId) then
@@ -1601,8 +1678,9 @@ local function addBlockedQuest(list, questId)
     end
     local quest = composeQuest(questId, list.zoneId, false, player, list.position, false, blocker)
     if quest then
-        quest.unlockText, quest.unlockRank = Availability.describeUnlock(questId, blocker, player)
-        quest.unlockRoot = Availability.getUnlockRoot(questId, blocker, player)
+        local leadInIds = blocker.kind == "quest" and Availability.getLeadIns(questId, player) or nil
+        quest.unlockText, quest.unlockRank = Availability.describeUnlock(questId, blocker, player, leadInIds)
+        quest.unlockRoot = Availability.getUnlockRoot(questId, blocker, player, leadInIds)
         addToList(list, quest)
     end
 end
@@ -1673,7 +1751,7 @@ end
 
 ---@return number[]? questIds The quests that need this one first; nil while the index is not built
 function Availability.getFollowUps(questId)
-    return index and (index.followUps[questId] or {}) or nil
+    return index and (index.followUps[questId] or NO_QUESTS) or nil
 end
 
 local startZoneByQuestId -- built from the index on first use
@@ -1849,9 +1927,12 @@ mergeInstantSteps = function(states)
             first, hops = index.isInstantStep[first], hops + 1
         end
         local key, name = first, ns.Database.getQuestField(first, "name")
-        for _, otherQuestId in ipairs(ns.Database.getQuestField(first, "exclusiveTo") or {}) do
-            if otherQuestId < key and ns.Database.getQuestField(otherQuestId, "name") == name then
-                key = otherQuestId
+        local exclusives = ns.Database.getQuestField(first, "exclusiveTo")
+        if exclusives then
+            for _, otherQuestId in ipairs(exclusives) do
+                if otherQuestId < key and ns.Database.getQuestField(otherQuestId, "name") == name then
+                    key = otherQuestId
+                end
             end
         end
         return key, hops > 0 or index.instantStepAfter[first] ~= nil
@@ -1883,9 +1964,16 @@ mergeAlternatives = function(states)
     for _, entry in ipairs(states) do
         local name = ns.Database.getQuestField(entry.questId, "name")
         local slot
-        for _, otherQuestId in ipairs(ns.Database.getQuestField(entry.questId, "exclusiveTo") or {}) do
-            if not slot and slotByQuestId[otherQuestId] and ns.Database.getQuestField(otherQuestId, "name") == name then
-                slot = slotByQuestId[otherQuestId]
+        local exclusives = ns.Database.getQuestField(entry.questId, "exclusiveTo")
+        if exclusives then
+            for _, otherQuestId in ipairs(exclusives) do
+                if
+                    not slot
+                    and slotByQuestId[otherQuestId]
+                    and ns.Database.getQuestField(otherQuestId, "name") == name
+                then
+                    slot = slotByQuestId[otherQuestId]
+                end
             end
         end
         if slot then
@@ -2221,16 +2309,18 @@ end
 
 ---@return boolean isMatch The quest's title holds the searched text (lower case), in the player's language or in
 ---English, or its giver's or start item's name does
+local function matchesText(text, searchText)
+    return type(text) == "string" and text:lower():find(searchText, 1, true) ~= nil
+end
+
 function Availability.isSearchMatch(quest, searchText)
     if not searchText or searchText == "" then
         return true
     end
-    for _, text in ipairs({ quest.title, quest.englishTitle, quest.starterName, quest.itemName }) do
-        if type(text) == "string" and text:lower():find(searchText, 1, true) then
-            return true
-        end
-    end
-    return false
+    return matchesText(quest.title, searchText)
+        or matchesText(quest.englishTitle, searchText)
+        or matchesText(quest.starterName, searchText)
+        or matchesText(quest.itemName, searchText)
 end
 
 ---The quests to pick up in other zones whose titles hold the searched text: for the Available tab's search, which
@@ -2243,37 +2333,34 @@ function Availability.findInOtherZones(searchText, exceptZoneId, options)
     if not index or not searchText or searchText == "" then
         return found
     end
+    local shouldShowLowLevel = options and options.shouldShowLowLevel
+    local player = Availability.getPlayer()
     for _, zone in ipairs(Availability.getZones(options)) do
         if zone.zoneId ~= exceptZoneId and not zone.isDungeon then
-            -- Only a zone whose quest names could match is worked out in full
-            local isCandidate = false
-            for _, questId in ipairs(index.startedInZone[zone.zoneId] or {}) do
-                local englishTitle = ns.Database.getQuestField(questId, "name")
-                local title = ns.QuestText.getTitle(questId, englishTitle)
-                if
-                    (type(title) == "string" and title:lower():find(searchText, 1, true))
-                    or (type(englishTitle) == "string" and englishTitle:lower():find(searchText, 1, true))
-                then
-                    isCandidate = true
-                    break
-                end
-            end
-            if isCandidate then
-                local titles = {}
-                for _, quest in ipairs((Availability.getQuests(zone.zoneId, options))) do
-                    if
-                        not quest.availableAtLevel
-                        and Availability.isSearchMatch(
-                            { title = quest.title, englishTitle = quest.englishTitle },
-                            searchText
-                        )
-                    then
-                        titles[#titles + 1] = quest.title
+            -- Match eligible quest titles directly without composing full places/chains/distances per zone
+            local titles, seenTitles = {}, {}
+            local started = index.startedInZone[zone.zoneId]
+            if started then
+                for _, questId in ipairs(started) do
+                    if not isAtEntranceOnly(zone.zoneId, questId) then
+                        local englishTitle = ns.Database.getQuestField(questId, "name")
+                        local title = ns.QuestText.getTitle(questId, englishTitle)
+                        if
+                            (matchesText(title, searchText) or matchesText(englishTitle, searchText))
+                            and Availability.isEligible(questId, player)
+                            and (shouldShowLowLevel or not Availability.isLowLevel(questId, player))
+                        then
+                            local shown = title or englishTitle
+                            if shown and not seenTitles[shown] then
+                                seenTitles[shown] = true
+                                titles[#titles + 1] = shown
+                            end
+                        end
                     end
                 end
-                if #titles > 0 then
-                    found[#found + 1] = { zoneId = zone.zoneId, zoneName = zone.zoneName, titles = titles }
-                end
+            end
+            if #titles > 0 then
+                found[#found + 1] = { zoneId = zone.zoneId, zoneName = zone.zoneName, titles = titles }
             end
         end
     end
@@ -2494,10 +2581,12 @@ function Availability.invalidateForRedraw(isQuiet)
             forgetQuests(changed)
         else
             local kept = { zones = cache.zones, ["zones:all"] = cache["zones:all"] }
-            for key, value in pairs(isQuiet == true and cache or {}) do
-                if type(key) == "string" and key:sub(1, 7) == "blocked" then
-                    value.time = math.huge -- (held till the lists are next forgotten, not for a few seconds)
-                    kept[key] = value
+            if isQuiet == true then
+                for key, value in pairs(cache) do
+                    if type(key) == "string" and key:sub(1, 7) == "blocked" then
+                        value.time = math.huge -- (held till the lists are next forgotten, not for a few seconds)
+                        kept[key] = value
+                    end
                 end
             end
             cache = kept
@@ -2544,9 +2633,12 @@ end
 function Availability.reset()
     index, isIndexing, readyCallbacks, cache = nil, false, {}, {}
     startZoneByQuestId, chainLeads, zoneQuestIds, zoneIdsByQuestId = nil, {}, {}, nil
-    instanceQuests = {} -- (the dungeons may be others now: a provider's, learned ones)
+    instanceQuests, skillRanks = {}, nil -- (the dungeons and skills may differ now)
+    cachedPlayer, cachedPlayerFrame = nil, nil
+    blockers, blockersAt = {}, nil
     eligibility, knownLevel, knownKinds, knownLogIds = {}, nil, nil, nil
     isReputationStale, isSkillStale, isSpellStale = false, false, false
+    changeCount = changeCount + 1
     warmRun = warmRun + 1
 end
 
@@ -2566,6 +2658,7 @@ ns.registerModule({
         -- other news to redraw for, and the quests it opens stayed "not yet" until something else redrew. The game
         -- tells of every skill point, a weapon's too: drawn again only when a point crossed what some quest asks)
         SKILL_LINES_CHANGED = function()
+            skillRanks = nil
             isSkillStale = true
             if settleCharacterChanges() then
                 ns.queueRefresh()

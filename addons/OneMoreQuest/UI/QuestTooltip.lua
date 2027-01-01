@@ -278,7 +278,9 @@ local function getLaterQuestIds(questId)
     return later
 end
 
+local CHAIN_CACHE_MAX = 64
 local chainSummaries = {} -- [questId] = { count, experience, money, at }: what follows a quest, summed
+local chainSummaryCount = 0
 
 ---@return { count: number, experience: number, money: number } summary The quests that follow this one in its
 ---chain: how many, and the experience and money they give together (whatever Spoilers hold back: the caller's to
@@ -289,14 +291,21 @@ local function getChainSummary(questId)
     if summary and now >= summary.at and now - summary.at < CHAIN_KEPT_SECONDS then
         return summary
     end
-    summary = summary or {}
+    if not summary then
+        if chainSummaryCount >= CHAIN_CACHE_MAX then
+            chainSummaries = {}
+            chainSummaryCount = 0
+        end
+        summary = {}
+        chainSummaries[questId] = summary
+        chainSummaryCount = chainSummaryCount + 1
+    end
     local later = getLaterQuestIds(questId)
     summary.count, summary.experience, summary.money, summary.at = #later, 0, 0, now
     for _, laterQuestId in ipairs(later) do
         summary.experience = summary.experience + (QuestTooltip.getExperience(laterQuestId) or 0)
         summary.money = summary.money + (ns.QuestState.getRewards(laterQuestId).money or 0)
     end
-    chainSummaries[questId] = summary
     return summary
 end
 

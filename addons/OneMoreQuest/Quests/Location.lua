@@ -35,7 +35,10 @@ local function addDungeonEntrances(places, dungeonZoneId)
 end
 
 local function addSpawns(places, spawns)
-    for zoneId, points in pairs(spawns or {}) do
+    if not spawns then
+        return
+    end
+    for zoneId, points in pairs(spawns) do
         local parentZoneId = ns.Database.getParentZoneId(zoneId)
         local hasEntrances = false
         -- A dungeon's own area, or one of the areas inside it (the database records some spawns by those)
@@ -65,24 +68,48 @@ end
 
 -- Places of a creature or object are built once and shared, so their measured world positions are kept. Built again
 -- when the dungeons or their ways in change (one learned by playing, an addon that knows them loaded): a creature
--- inside stands at its dungeon's entrances, which may only now be known
-local placeCaches = { npc = {}, object = {} } -- [kind][id] = its places
+-- inside stands at its dungeon's entrances, which may only now be known. Two generations bound it, and whole-DB scans
+-- (Database.isPassingThrough()) bypass storing so login indexing does not retain every NPC's spawns across Azeroth.
+local PLACE_CACHE_LIMIT = 400 -- entries per generation across npc + object
+local youngPlaceCaches = { npc = {}, object = {} }
+local oldPlaceCaches = { npc = {}, object = {} }
+local youngPlaceCount = 0
 local placesDungeonsVersion
+
+local function keepPlaces(kind, id, cached)
+    if youngPlaceCount >= PLACE_CACHE_LIMIT then
+        oldPlaceCaches, youngPlaceCaches, youngPlaceCount = youngPlaceCaches, { npc = {}, object = {} }, 0
+    end
+    if not youngPlaceCaches[kind][id] then
+        youngPlaceCount = youngPlaceCount + 1
+    end
+    youngPlaceCaches[kind][id] = cached
+end
 
 ---@param kind string "npc" or "object"
 local function addCachedPlaces(places, kind, id, getField)
     local dungeonsVersion = ns.Database.getDungeonsVersion()
     if dungeonsVersion ~= placesDungeonsVersion then
         placesDungeonsVersion = dungeonsVersion
-        placeCaches = { npc = {}, object = {} }
+        youngPlaceCaches, oldPlaceCaches, youngPlaceCount = { npc = {}, object = {} }, { npc = {}, object = {} }, 0
     end
-    local cache = placeCaches[kind]
-    local cached = cache[id]
+    local isPassing = ns.Database.isPassingThrough and ns.Database.isPassingThrough()
+    local cached = youngPlaceCaches[kind][id]
     if not cached then
-        cached = {}
-        addSpawns(cached, getField(id, "spawns"))
-        if ns.Database.isAvailable() then
-            cache[id] = cached
+        cached = oldPlaceCaches[kind][id]
+        if cached then
+            if not isPassing then
+                keepPlaces(kind, id, cached)
+            end
+        elseif isPassing then
+            addSpawns(places, getField(id, "spawns"))
+            return
+        else
+            cached = {}
+            addSpawns(cached, getField(id, "spawns"))
+            if ns.Database.isAvailable() then
+                keepPlaces(kind, id, cached)
+            end
         end
     end
     for _, place in ipairs(cached) do
@@ -291,6 +318,9 @@ end
 ---that also stands in Southshore and Dalaran is met in Silverpine by the Horde). When every spot is in one, they are
 ---all kept, so the quest still has somewhere to go.
 local function leaveOutHostileTowns(places)
+    if #places <= 1 then
+        return places -- a single spot is always kept whether hostile or not
+    end
     local reachable = {}
     for _, place in ipairs(places) do
         if not ns.Database.isInHostileTown(place.zoneId, place.x, place.y) then
@@ -300,33 +330,42 @@ local function leaveOutHostileTowns(places)
     return #reachable > 0 and reachable or places
 end
 
+local NO_IDS = {}
+
 ---@return number[] npcIds The creatures a quest is handed in to. A quest both factions can do is handed in to one
 ---person on each side: only the player's side counts. When none is marked friendly, they are all kept, so the quest
 ---still has somewhere to go.
 function Location.getFinisherNpcIds(questId)
-    local finishedBy = ns.Database.getQuestField(questId, "finishedBy") or {}
+    local finishedBy = ns.Database.getQuestField(questId, "finishedBy")
+    local npcs = finishedBy and finishedBy[1]
+    if not npcs or #npcs == 0 then
+        return NO_IDS
+    end
     local finisherNpcIds = {}
-    for _, npcId in ipairs(finishedBy[1] or {}) do
+    for _, npcId in ipairs(npcs) do
         if ns.Database.isNpcFriendly(npcId) then
             finisherNpcIds[#finisherNpcIds + 1] = npcId
         end
     end
     if #finisherNpcIds == 0 then
-        return finishedBy[1] or {}
+        return npcs
     end
     return finisherNpcIds
 end
 
 function Location.getFinisherPlaces(questId)
     local places, finisherName = {}, nil
-    local finishedBy = ns.Database.getQuestField(questId, "finishedBy") or {}
+    local finishedBy = ns.Database.getQuestField(questId, "finishedBy")
     for _, npcId in ipairs(Location.getFinisherNpcIds(questId)) do
         addNpcPlaces(places, npcId)
         finisherName = finisherName or ns.Database.getNpcField(npcId, "name")
     end
-    for _, objectId in ipairs(finishedBy[2] or {}) do
-        addObjectPlaces(places, objectId)
-        finisherName = finisherName or ns.Database.getObjectField(objectId, "name")
+    local objects = finishedBy and finishedBy[2]
+    if objects then
+        for _, objectId in ipairs(objects) do
+            addObjectPlaces(places, objectId)
+            finisherName = finisherName or ns.Database.getObjectField(objectId, "name")
+        end
     end
     return leaveOutHostileTowns(places), finisherName
 end
@@ -342,8 +381,8 @@ end
 ---a quest the game labels as a dungeon quest belongs to the dungeon most of its objectives are in.
 ---@param placeLists table[][] Places of each unfinished objective
 ---@return number? dungeonZoneId
-function Location.getQuestDungeonId(questId, placeLists)
-    local listedDungeonId = ns.Database.getListedDungeonId(questId) -- (the DungeonJournal addon's word wins)
+function Location.getQuestDungeonId(questId, placeLists, skipListedCheck)
+    local listedDungeonId = not skipListedCheck and ns.Database.getListedDungeonId(questId) -- (the DungeonJournal addon's word wins)
     if listedDungeonId then
         return listedDungeonId
     end
@@ -466,18 +505,20 @@ end
 local function getSpawnsDungeonId(spawnLists, filedDungeon)
     local dungeonId, isOneDungeon, isFiledAmong = nil, true, false
     for _, spawns in ipairs(spawnLists) do
-        for zoneId, points in pairs(type(spawns) == "table" and spawns or {}) do
-            if not isContinentArea(zoneId) then
-                local dungeon = getAreaDungeon(zoneId)
-                if not dungeon and isAtDungeonMouth(zoneId, points, filedDungeon) then
-                    dungeon = filedDungeon
+        if type(spawns) == "table" then
+            for zoneId, points in pairs(spawns) do
+                if not isContinentArea(zoneId) then
+                    local dungeon = getAreaDungeon(zoneId)
+                    if not dungeon and isAtDungeonMouth(zoneId, points, filedDungeon) then
+                        dungeon = filedDungeon
+                    end
+                    if not dungeon then
+                        return nil
+                    end
+                    isOneDungeon = isOneDungeon and (dungeonId == nil or dungeonId == dungeon.areaId)
+                    isFiledAmong = isFiledAmong or (filedDungeon ~= nil and filedDungeon.areaId == dungeon.areaId)
+                    dungeonId = dungeonId or dungeon.areaId
                 end
-                if not dungeon then
-                    return nil
-                end
-                isOneDungeon = isOneDungeon and (dungeonId == nil or dungeonId == dungeon.areaId)
-                isFiledAmong = isFiledAmong or (filedDungeon ~= nil and filedDungeon.areaId == dungeon.areaId)
-                dungeonId = dungeonId or dungeon.areaId
             end
         end
     end
@@ -499,7 +540,10 @@ end
 ---@param getSpawns fun(id: number): table? getNpcSpawns or getObjectSpawns
 ---@return table[] spawnLists The list given
 local function addSpawnsOf(spawnLists, ids, getSpawns)
-    for _, id in ipairs(ids or {}) do
+    if not ids then
+        return spawnLists
+    end
+    for _, id in ipairs(ids) do
         spawnLists[#spawnLists + 1] = getSpawns(id)
     end
     return spawnLists
@@ -517,26 +561,37 @@ end
 ---worth going to (Drops).
 ---@return table[] spawnLists The list given
 local function addItemSpawns(spawnLists, itemId)
-    addSpawnsOf(spawnLists, ns.Drops.getNpcIds(itemId), getNpcSpawns)
-    return addSpawnsOf(spawnLists, ns.Drops.getObjectIds(itemId), getObjectSpawns)
+    local npcIds, objectIds = ns.Drops.getHuntSources(itemId)
+    addSpawnsOf(spawnLists, npcIds, getNpcSpawns)
+    return addSpawnsOf(spawnLists, objectIds, getObjectSpawns)
 end
 
 ---@return table[][] spawnListsByObjective For each of a quest's objectives, the spawns of what it asks for: the
 ---creatures to kill, those that give kill credit, the objects to use, what drops the items, and the event's place
 local function collectObjectiveSpawnLists(questId)
-    local objectives = ns.Database.getQuestField(questId, "objectives") or {}
+    local objectives = ns.Database.getQuestField(questId, "objectives")
     local spawnListsByObjective = {}
-    for _, creature in ipairs(objectives[CREATURES] or {}) do
-        spawnListsByObjective[#spawnListsByObjective + 1] = { getNpcSpawns(creature[1]) }
-    end
-    for _, killCredit in ipairs(objectives[KILL_CREDITS] or {}) do
-        spawnListsByObjective[#spawnListsByObjective + 1] = getNpcSpawnLists(killCredit[1])
-    end
-    for _, object in ipairs(objectives[OBJECTS] or {}) do
-        spawnListsByObjective[#spawnListsByObjective + 1] = { getObjectSpawns(object[1]) }
-    end
-    for _, item in ipairs(objectives[ITEMS] or {}) do
-        spawnListsByObjective[#spawnListsByObjective + 1] = addItemSpawns({}, item[1])
+    if objectives then
+        if objectives[CREATURES] then
+            for _, creature in ipairs(objectives[CREATURES]) do
+                spawnListsByObjective[#spawnListsByObjective + 1] = { getNpcSpawns(creature[1]) }
+            end
+        end
+        if objectives[KILL_CREDITS] then
+            for _, killCredit in ipairs(objectives[KILL_CREDITS]) do
+                spawnListsByObjective[#spawnListsByObjective + 1] = getNpcSpawnLists(killCredit[1])
+            end
+        end
+        if objectives[OBJECTS] then
+            for _, object in ipairs(objectives[OBJECTS]) do
+                spawnListsByObjective[#spawnListsByObjective + 1] = { getObjectSpawns(object[1]) }
+            end
+        end
+        if objectives[ITEMS] then
+            for _, item in ipairs(objectives[ITEMS]) do
+                spawnListsByObjective[#spawnListsByObjective + 1] = addItemSpawns({}, item[1])
+            end
+        end
     end
     local triggerEnd = ns.Database.getQuestField(questId, "triggerEnd")
     if triggerEnd and triggerEnd[2] then
@@ -667,8 +722,9 @@ end
 ---picked up in (its giver stands there, or the item that starts it is found only there) and the one it is handed
 ---in in. Being filed under a dungeon is not enough: Forever files whole Undercity storylines under the Ruins of
 ---Lordaeron. Each check holds only when every place it names is inside the one dungeon.
+---@param precomputedObjectiveDungeons number[]? Optional result of Location.getObjectivesDungeonIds(questId)
 ---@return number[] dungeonZoneIds
-function Location.getInsideDungeonIds(questId)
+function Location.getInsideDungeonIds(questId, precomputedObjectiveDungeons)
     local dungeonIds, isListed = {}, {}
     local function addDungeon(dungeonId)
         if dungeonId and not isListed[dungeonId] then
@@ -676,7 +732,7 @@ function Location.getInsideDungeonIds(questId)
             dungeonIds[#dungeonIds + 1] = dungeonId
         end
     end
-    for _, dungeonId in ipairs(Location.getObjectivesDungeonIds(questId)) do
+    for _, dungeonId in ipairs(precomputedObjectiveDungeons or Location.getObjectivesDungeonIds(questId)) do
         addDungeon(dungeonId)
     end
     addDungeon(Location.getPickupDungeonId(questId))
@@ -880,19 +936,25 @@ end
 ---@return string? startType "npc" or "object"; nil when the quest starts from an item or nothing known
 function Location.getStarterPlaces(questId)
     local places, starterName, startType = {}, nil, nil
-    local startedBy = ns.Database.getQuestField(questId, "startedBy") or {}
-    for _, npcId in ipairs(startedBy[1] or {}) do
-        -- A quest giver of the other faction will not talk to the player, so it does not count
-        if ns.Database.isNpcFriendly(npcId) then
-            addNpcPlaces(places, npcId)
-            starterName = starterName or ns.Database.getNpcField(npcId, "name")
-            startType = startType or "npc"
+    local startedBy = ns.Database.getQuestField(questId, "startedBy")
+    if startedBy then
+        if startedBy[1] then
+            for _, npcId in ipairs(startedBy[1]) do
+                -- A quest giver of the other faction will not talk to the player, so it does not count
+                if ns.Database.isNpcFriendly(npcId) then
+                    addNpcPlaces(places, npcId)
+                    starterName = starterName or ns.Database.getNpcField(npcId, "name")
+                    startType = startType or "npc"
+                end
+            end
         end
-    end
-    for _, objectId in ipairs(startedBy[2] or {}) do
-        addObjectPlaces(places, objectId)
-        starterName = starterName or ns.Database.getObjectField(objectId, "name")
-        startType = startType or "object"
+        if startedBy[2] then
+            for _, objectId in ipairs(startedBy[2]) do
+                addObjectPlaces(places, objectId)
+                starterName = starterName or ns.Database.getObjectField(objectId, "name")
+                startType = startType or "object"
+            end
+        end
     end
     return leaveOutHostileTowns(places), starterName, startType
 end
@@ -901,20 +963,20 @@ local MAX_ITEM_SOURCES = 15 -- an item with more kinds of source than this drops
 
 ---@return number[] itemIds The items a quest starts from: one for most, several where each drops elsewhere
 function Location.getStartItemIds(questId)
-    local startedBy = ns.Database.getQuestField(questId, "startedBy") or {}
-    return startedBy[3] or {}
+    local startedBy = ns.Database.getQuestField(questId, "startedBy")
+    return startedBy and startedBy[3] or NO_IDS
 end
 
 ---@return boolean isWorldDrop The item drops from creatures and objects all over the world: from nowhere in particular
 function Location.isWorldDrop(itemId)
-    local npcIds, objectIds =
-        ns.Database.getItemField(itemId, "npcDrops") or {}, ns.Database.getItemField(itemId, "objectDrops") or {}
-    return #npcIds + #objectIds > MAX_ITEM_SOURCES
+    local npcIds = ns.Database.getItemField(itemId, "npcDrops")
+    local objectIds = ns.Database.getItemField(itemId, "objectDrops")
+    return (npcIds and #npcIds or 0) + (objectIds and #objectIds or 0) > MAX_ITEM_SOURCES
 end
 
 ---The item that starts a quest (the first, of a quest with several) and where it comes from. An item that drops from
 ---creatures all over the world comes from nowhere in particular: it has no places and no named source.
----@return { itemId: number, itemName: string, sourceName: string?, places: table[], isWorldDrop: boolean }? source nil when no item starts the quest
+---@return { itemId: number, itemName: string, sourceName: string?, places: table[], isWorldDrop: boolean, npcDropCount: number }? source nil when no item starts the quest
 function Location.getStartItemSource(questId)
     local itemId = Location.getStartItemIds(questId)[1]
     if not itemId then
@@ -922,17 +984,24 @@ function Location.getStartItemSource(questId)
     end
     local itemName = ns.Database.getItemField(itemId, "name") or ns.L("an item")
     if Location.isWorldDrop(itemId) then
-        return { itemId = itemId, itemName = itemName, places = {}, isWorldDrop = true }
+        return { itemId = itemId, itemName = itemName, places = {}, isWorldDrop = true, npcDropCount = 0 }
     end
-    local npcIds, objectIds =
-        ns.Database.getItemField(itemId, "npcDrops") or {}, ns.Database.getItemField(itemId, "objectDrops") or {}
+    local npcIds = ns.Database.getItemField(itemId, "npcDrops") or NO_IDS
+    local objectIds = ns.Database.getItemField(itemId, "objectDrops") or NO_IDS
     local places = {}
     addItemPlaces(places, itemId)
     local npcId, objectId = npcIds[1], objectIds[1]
     local sourceName = npcId and ns.Database.getNpcField(npcId, "name")
         or objectId and ns.Database.getObjectField(objectId, "name")
         or nil
-    return { itemId = itemId, itemName = itemName, sourceName = sourceName, places = places, isWorldDrop = false }
+    return {
+        itemId = itemId,
+        itemName = itemName,
+        sourceName = sourceName,
+        places = places,
+        isWorldDrop = false,
+        npcDropCount = #npcIds,
+    }
 end
 
 ---@return table[] places The places that lie in the zone, a dungeon's entrance counting for the dungeon and

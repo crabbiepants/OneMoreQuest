@@ -22,7 +22,10 @@ local function watchPlates(redraw)
     local watcher = CreateFrame("Frame")
     watcher:RegisterEvent("NAME_PLATE_UNIT_ADDED")
     watcher:RegisterEvent("UNIT_FACTION")
-    watcher:SetScript("OnEvent", function()
+    watcher:SetScript("OnEvent", function(_, event, unit)
+        if event == "UNIT_FACTION" and (type(unit) ~= "string" or not unit:find("^nameplate")) then
+            return
+        end
         redraw() -- (drawn on the next frame, once for a burst of plates)
     end)
 end

@@ -9,7 +9,7 @@ ns.GiverTooltip = GiverTooltip
 -- What the people of the player's zone offer: [npcId] = the quests to pick up from them now, worked out once for the
 -- zone and again only when what is offered changes (Availability.getChangeKey) or what may be told of it (a spoiler
 -- choice, a giver met: Spoilers.getKey), so a hover is one lookup.
-local offersKey, offersByNpc
+local offersAvailKey, offersSpoilersKey, offersZoneId, offersByNpc
 local NO_QUESTS = {} -- (what a person with nothing to offer gets: to read only)
 
 ---@return boolean isOffered A quest of the zone's list is to be had from a person now: nothing holds it back, and the
@@ -50,9 +50,10 @@ function GiverTooltip.composeGiven(npcId)
     if not npcId or not zoneId then
         return NO_QUESTS
     end
-    local key = ns.Availability.getChangeKey() .. ":" .. ns.Spoilers.getKey() .. ":" .. zoneId
-    if key ~= offersKey then
-        offersKey = key
+    local availKey = ns.Availability.getChangeKey()
+    local spoilersKey = ns.Spoilers.getKey()
+    if availKey ~= offersAvailKey or spoilersKey ~= offersSpoilersKey or zoneId ~= offersZoneId then
+        offersAvailKey, offersSpoilersKey, offersZoneId = availKey, spoilersKey, zoneId
         composeOffers(zoneId)
     end
     return offersByNpc[npcId] or NO_QUESTS

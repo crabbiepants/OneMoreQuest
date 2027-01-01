@@ -152,6 +152,11 @@ end
 
 ---A button of the bar with its words, widened when they need more room than it was made with (Czech runs long).
 function Log.setButtonText(button, text)
+    local lang = ns.Locale and ns.Locale.getLanguage() or ""
+    if button.omqButtonText == text and button.omqButtonLang == lang then
+        return
+    end
+    button.omqButtonText, button.omqButtonLang = text, lang
     ns.Widgets.setButtonFonts(button) -- the game's button fonts lack Czech letters
     button:SetText(text)
     local textWidth = button.GetTextWidth and button:GetTextWidth()
@@ -574,6 +579,9 @@ local function adoptMapZone()
 end
 
 local function selectTab(tab)
+    if State.cancelSearchTimer then
+        State.cancelSearchTimer()
+    end
     State.view = "quests"
     State.selectedTab = tab
     State.isPickingZone = false
@@ -677,15 +685,39 @@ local function createSearch()
     label:Hide()
     State.frame.searchLabel = label
 
+    local searchTimer
+    local function cancelSearchTimer()
+        if searchTimer then
+            searchTimer:Cancel()
+            searchTimer = nil
+        end
+    end
+    local function runSearchRefresh()
+        searchTimer = nil
+        if State.frame and State.frame:IsShown() then
+            Log.refresh()
+        end
+    end
+    local function scheduleSearchRefresh(isUserInput, text)
+        cancelSearchTimer()
+        if isUserInput == true and text ~= "" and C_Timer and C_Timer.NewTimer then
+            searchTimer = C_Timer.NewTimer(0.08, runSearchRefresh)
+        else
+            Log.refresh()
+        end
+    end
+    State.cancelSearchTimer = cancelSearchTimer
+    State.scheduleSearchRefresh = scheduleSearchRefresh
+
     local search = CreateFrame("EditBox", "OneMoreQuestLogSearch", State.frame, "SearchBoxTemplate")
     search:SetSize(LIST_WIDTH - 30, 20)
     search:SetPoint("TOPLEFT", State.frame, "TOPLEFT", 18, -(LIST_TOP + 7))
     search:SetAutoFocus(false)
-    search:HookScript("OnTextChanged", function(self)
+    search:HookScript("OnTextChanged", function(self, isUserInput)
         local text = (self:GetText() or ""):lower()
         if text ~= State.searchText then
             State.searchText = text
-            Log.refresh()
+            scheduleSearchRefresh(isUserInput, text)
         end
     end)
     return search
@@ -702,11 +734,15 @@ function Log.createAvailableSearch()
     search:SetSize(LIST_WIDTH - 12 - ZONE_PICKER_WIDTH - 6 - 14, 20)
     search:SetPoint("TOPLEFT", State.frame, "TOPLEFT", 12 + ZONE_PICKER_WIDTH + 6 + 6, -(LIST_TOP + 7))
     search:SetAutoFocus(false)
-    search:HookScript("OnTextChanged", function(self)
+    search:HookScript("OnTextChanged", function(self, isUserInput)
         local text = (self:GetText() or ""):lower()
         if text ~= State.availableSearchText then
             State.availableSearchText = text
-            Log.refresh()
+            if State.scheduleSearchRefresh then
+                State.scheduleSearchRefresh(isUserInput, text)
+            else
+                Log.refresh()
+            end
         end
     end)
     search:Hide()
@@ -923,6 +959,9 @@ local function setWindowScripts()
         Log.handleShown()
     end)
     State.frame:SetScript("OnHide", function()
+        if State.cancelSearchTimer then
+            State.cancelSearchTimer()
+        end
         if State.isAlone then
             Log.endAlone()
         end

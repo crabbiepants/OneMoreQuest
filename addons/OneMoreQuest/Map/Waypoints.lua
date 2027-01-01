@@ -9,9 +9,9 @@ local arrowWaypoint -- { provider, handle } the waypoint last given to an arrow 
 local isGameWaypointOurs = false -- the game's waypoint was set by this addon, so this addon may take it away
 local ourGameWaypoint -- { uiMapId, x, y } where this addon put the game's waypoint
 local SAME_SPOT = 0.0005 -- of the map's width: the game's waypoint this near ours is still ours
-local followedKey -- the quest and place the waypoint follows now; it is set again only when they change
-local lastFocusKey = "" -- the focused quest's place as last seen ("": none focused)
-local handSetFor -- that, when the player put a waypoint by hand: kept until the focus moves on (setByHand)
+local followedQuestId, followedZoneId, followedX, followedY -- the quest and place the waypoint follows now
+local lastFocusQuestId, lastFocusZoneId, lastFocusX, lastFocusY -- the focused quest's place as last seen
+local hasHandSet, handSetQuestId, handSetZoneId, handSetX, handSetY = false, nil, nil, nil, nil
 
 -- An arrow addon's waypoints come from integrations (Integrations.lua) of the kind "waypoints": TomTom's, or
 -- another's, one at a time. Without one, the game's own waypoint and arrow.
@@ -114,7 +114,7 @@ function Waypoints.clear()
     end
     isGameWaypointOurs = false
     ourGameWaypoint = nil
-    followedKey = nil
+    followedQuestId, followedZoneId, followedX, followedY = nil, nil, nil, nil
 end
 
 ---Puts a waypoint on a quest's place, replacing the one this addon set before.
@@ -157,7 +157,8 @@ end
 function Waypoints.setByHand(entry, place)
     local isSet = Waypoints.set(entry, place)
     if isSet then
-        handSetFor = lastFocusKey
+        hasHandSet = true
+        handSetQuestId, handSetZoneId, handSetX, handSetY = lastFocusQuestId, lastFocusZoneId, lastFocusX, lastFocusY
     end
     return isSet == true
 end
@@ -167,35 +168,31 @@ end
 ---@param entry table? The focused quest; nil when none is focused
 function Waypoints.followFocusedQuest(entry)
     if not ns.settings.shouldWaypointFocused then
-        if followedKey then
+        if followedQuestId ~= nil then
             Waypoints.clear() -- switched off: the waypoint it set goes with it
         end
         return
     end
     local place = Waypoints.getQuestPlace(entry)
-    local key = place
-        and string.format(
-            "%s:%s:%s:%s",
-            tostring(entry.questId),
-            tostring(place.zoneId or place.groupZoneId),
-            tostring(place.x),
-            tostring(place.y)
-        )
-    lastFocusKey = key or ""
-    if handSetFor ~= nil then
-        if handSetFor == lastFocusKey then
+    local questId = place and entry.questId or nil
+    local zoneId = place and (place.zoneId or place.groupZoneId) or nil
+    local x = place and place.x or nil
+    local y = place and place.y or nil
+    lastFocusQuestId, lastFocusZoneId, lastFocusX, lastFocusY = questId, zoneId, x, y
+    if hasHandSet then
+        if handSetQuestId == questId and handSetZoneId == zoneId and handSetX == x and handSetY == y then
             return -- (a waypoint the player chose from the tracker's menu stays while the focus stays)
         end
-        handSetFor = nil
+        hasHandSet = false
     end
-    if key == followedKey then
+    if followedQuestId == questId and followedZoneId == zoneId and followedX == x and followedY == y then
         return
     end
-    if not key then
+    if not place then
         Waypoints.clear()
         return
     end
     if Waypoints.set(entry, place) then
-        followedKey = key
+        followedQuestId, followedZoneId, followedX, followedY = questId, zoneId, x, y
     end
 end

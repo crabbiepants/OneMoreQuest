@@ -128,8 +128,13 @@ local NEEDS = {
 
 local function setReplacements(isQuestLogOn, isRestOn)
     for index, option in ipairs(REPLACEMENTS) do
-        for _, key in ipairs(option.keys or { option.key }) do
-            ns.settings[key] = index == 1 and isQuestLogOn or isRestOn
+        local value = index == 1 and isQuestLogOn or isRestOn
+        if option.keys then
+            for _, key in ipairs(option.keys) do
+                ns.settings[key] = value
+            end
+        elseif option.key then
+            ns.settings[option.key] = value
         end
     end
 end
@@ -210,44 +215,48 @@ local function nameplateSwitch(key, label, note, look)
     return { key = key, label = label, note = note, isAvailable = isNameplateLook(look) }
 end
 
+local ICON_COLOUR_CHOICES = {
+    { value = "gold", label = "Gold" },
+    { value = "blue", label = "Blue" },
+    { value = "green", label = "Green" },
+    { value = "orange", label = "Orange" },
+    { value = "purple", label = "Purple" },
+    { value = "pink", label = "Pink" },
+    { value = "red", label = "Red" },
+    { value = "grey", label = "Grey" },
+}
+
 -- The colours a kind of quest's "!" and "?" may take (MapMarks.dressQuestIcon), each tile showing both
 local function iconColourOption(kind, label, note)
     return {
         choiceKey = "questIcon" .. kind,
         label = label,
         note = note,
-        choices = {
-            { value = "gold", label = "Gold" },
-            { value = "blue", label = "Blue" },
-            { value = "green", label = "Green" },
-            { value = "orange", label = "Orange" },
-            { value = "purple", label = "Purple" },
-            { value = "pink", label = "Pink" },
-            { value = "red", label = "Red" },
-            { value = "grey", label = "Grey" },
-        },
+        choices = ICON_COLOUR_CHOICES,
     }
 end
+
+local QUEST_MARK_CHOICES = {
+    { value = "plain", label = "As now", note = "What to do there, on the gold coin." },
+    {
+        value = "colour",
+        label = "Its colour",
+        note = 'The coin in the colour of the kind\'s "!" and "?" (Quests to pick up, Quest icons).',
+    },
+    {
+        value = "icon",
+        label = "Its icon",
+        note = "The game's own icon for the kind on the coin, in place of what to do.",
+    },
+    { value = "both", label = "Both", note = "Its icon on a coin in its colour." },
+}
 
 -- How a quest in the log of a kind shows its coin (MapMarks.getMarkStyle), each tile the coin itself
 local function questMarkOption(kind, label)
     return {
         choiceKey = "questMark" .. kind,
         label = label,
-        choices = {
-            { value = "plain", label = "As now", note = "What to do there, on the gold coin." },
-            {
-                value = "colour",
-                label = "Its colour",
-                note = 'The coin in the colour of the kind\'s "!" and "?" (Quests to pick up, Quest icons).',
-            },
-            {
-                value = "icon",
-                label = "Its icon",
-                note = "The game's own icon for the kind on the coin, in place of what to do.",
-            },
-            { value = "both", label = "Both", note = "Its icon on a coin in its colour." },
-        },
+        choices = QUEST_MARK_CHOICES,
     }
 end
 
@@ -307,20 +316,22 @@ local function hiddenUnless(isShown, option)
     return option
 end
 
+local TRACKER_MOMENT_CHOICES = {
+    { value = "show", label = "Show", note = "As it is." },
+    {
+        value = "fold",
+        label = "Fold",
+        note = 'Down to its title, so it takes no room; click its "+" to look.',
+    },
+    { value = "hide", label = "Hide", note = "Gone, its quest item buttons too." },
+}
+
 -- Show, fold or hide the tracker at a time: in combat, or in a dungeon or raid
 local function trackerMoment(key, label)
     return {
         choiceKey = key,
         label = label,
-        choices = {
-            { value = "show", label = "Show", note = "As it is." },
-            {
-                value = "fold",
-                label = "Fold",
-                note = 'Down to its title, so it takes no room; click its "+" to look.',
-            },
-            { value = "hide", label = "Hide", note = "Gone, its quest item buttons too." },
-        },
+        choices = TRACKER_MOMENT_CHOICES,
     }
 end
 
@@ -1451,19 +1462,26 @@ end
 
 ---@return boolean isOn The switch is on: its setting, or every one of its settings, is on
 function SettingsPage.isOn(option)
-    for _, key in ipairs(option.keys or { option.key }) do
-        if ns.settings[key] ~= true then
-            return false
+    if option.keys then
+        for _, key in ipairs(option.keys) do
+            if ns.settings[key] ~= true then
+                return false
+            end
         end
+        return true
     end
-    return true
+    return ns.settings[option.key] == true
 end
 
 ---Flips a switch: its setting, or all its settings together, and carries the change out.
 function SettingsPage.toggle(option)
     local isOn = not SettingsPage.isOn(option)
-    for _, key in ipairs(option.keys or (option.key and { option.key }) or {}) do
-        ns.settings[key] = isOn
+    if option.keys then
+        for _, key in ipairs(option.keys) do
+            ns.settings[key] = isOn
+        end
+    elseif option.key then
+        ns.settings[option.key] = isOn
     end
     if option.handleToggle then
         option.handleToggle(isOn) -- (what else follows the switch, once, as it is flipped)
@@ -1474,8 +1492,12 @@ end
 ---The game's own quest log, tracker and quest markers, in place of this addon's.
 function SettingsPage.useGameOwn()
     for _, option in ipairs(REPLACEMENTS) do
-        for _, key in ipairs(option.keys or { option.key }) do
-            ns.settings[key] = false
+        if option.keys then
+            for _, key in ipairs(option.keys) do
+                ns.settings[key] = false
+            end
+        elseif option.key then
+            ns.settings[option.key] = false
         end
     end
     ns.settings.shouldWaypointFocused = false
@@ -1510,7 +1532,7 @@ end
 
 local frame, category
 
----Builds the short page in the game's settings window.
+---Builds the short page in the game's settings window; child controls are created lazily on first show.
 function SettingsPage.create()
     if frame or not Settings or not Settings.RegisterCanvasLayoutCategory then
         return
@@ -1518,43 +1540,53 @@ function SettingsPage.create()
     frame = CreateFrame("Frame", "OneMoreQuestSettings", UIParent)
     frame:Hide()
 
-    local title = ns.Widgets.createFontString(frame, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -16)
-    title:SetText(ns.ADDON_TITLE)
-    local text = ns.Widgets.createFontString(frame, "OVERLAY", "GameFontHighlight")
-    text:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
-    text:SetWidth(520)
-    text:SetJustifyH("LEFT")
+    local isBuilt = false
+    local text, button, checks, labels
 
-    local button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    button:SetSize(200, 24)
-    button:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -14)
-    button:SetScript("OnClick", function()
-        if SettingsPanel and SettingsPanel:IsShown() and HideUIPanel then
-            HideUIPanel(SettingsPanel) -- the panels open beside the map, which this window would cover
+    local function buildControls()
+        if isBuilt then
+            return
         end
-        ns.Log.openSettings()
-    end)
+        isBuilt = true
+        local title = ns.Widgets.createFontString(frame, "OVERLAY", "GameFontNormalLarge")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -16)
+        title:SetText(ns.ADDON_TITLE)
+        text = ns.Widgets.createFontString(frame, "OVERLAY", "GameFontHighlight")
+        text:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
+        text:SetWidth(520)
+        text:SetJustifyH("LEFT")
 
-    -- With the panels off there is no cog to click: these switches are the way back
-    local checks, labels = {}, {}
-    local previous = button
-    for index, option in ipairs(REPLACEMENTS) do
-        local check = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-        check:SetSize(24, 24)
-        check:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", index == 1 and -4 or 0, index == 1 and -14 or -4)
-        local label = ns.Widgets.createFontString(check, "OVERLAY", "GameFontHighlight")
-        label:SetPoint("LEFT", check, "RIGHT", 4, 0)
-        check:SetScript("OnClick", function()
-            SettingsPage.toggle(option)
-            frame.updateControls()
+        button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        button:SetSize(200, 24)
+        button:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -14)
+        button:SetScript("OnClick", function()
+            if SettingsPanel and SettingsPanel:IsShown() and HideUIPanel then
+                HideUIPanel(SettingsPanel) -- the panels open beside the map, which this window would cover
+            end
+            ns.Log.openSettings()
         end)
-        checks[index], labels[index] = check, label
-        previous = check
+
+        -- With the panels off there is no cog to click: these switches are the way back
+        checks, labels = {}, {}
+        local previous = button
+        for index, option in ipairs(REPLACEMENTS) do
+            local check = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+            check:SetSize(24, 24)
+            check:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", index == 1 and -4 or 0, index == 1 and -14 or -4)
+            local label = ns.Widgets.createFontString(check, "OVERLAY", "GameFontHighlight")
+            label:SetPoint("LEFT", check, "RIGHT", 4, 0)
+            check:SetScript("OnClick", function()
+                SettingsPage.toggle(option)
+                frame.updateControls()
+            end)
+            checks[index], labels[index] = check, label
+            previous = check
+        end
     end
 
     -- Words set on every showing, so a change of the addon's language shows here too
     local function updateControls()
+        buildControls()
         text:SetText(
             ns.L(
                 "%s's settings are on its quest panels beside the map: the cog in their title opens them.",
@@ -1570,12 +1602,17 @@ function SettingsPage.create()
         button:SetEnabled(ns.settings.shouldReplaceQuestLog == true)
     end
     frame.updateControls = updateControls
-    updateControls()
     frame:SetScript("OnShow", updateControls)
-    frame.OnRefresh = updateControls -- the settings window asks pages to show their current values
+    frame.OnRefresh = function()
+        if isBuilt then
+            updateControls()
+        end
+    end
     frame.OnDefault = function()
         ns.resetSettings()
-        updateControls()
+        if isBuilt then
+            updateControls()
+        end
         SettingsPage.apply()
     end
 

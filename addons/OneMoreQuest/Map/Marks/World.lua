@@ -305,15 +305,12 @@ end
 -- Spaces
 
 local function createSpace(world, key, mapId, zoneId, isWide)
-    local frame = CreateFrame("Frame", nil, world.areaRoot)
-    frame:SetSize(UNITS, UNITS * ASPECT)
-    frame:Hide()
     local space = {
         key = key,
         mapId = mapId,
         zoneId = zoneId, -- the zone its places count for (a zone's own map shows only its own)
         isWide = isWide, -- the map shown's own, for its quests' areas traced on it
-        frame = frame,
+        frame = nil, -- created lazily on first show so off-map zones do not allocate WoW Frames
         yards = MapMarks.getMapYards(mapId),
         sets = {}, -- [feature key] = { [level of detail and kind] = set, shown = set }
         trails = {}, -- [feature key] = { [dash level and way of placing] = the walks' set, shown = set, level }
@@ -323,6 +320,16 @@ local function createSpace(world, key, mapId, zoneId, isWide)
     world.spaces[key] = space
     world.spaceList[#world.spaceList + 1] = space
     return space
+end
+
+local function ensureSpaceFrame(world, space)
+    if not space.frame then
+        local frame = CreateFrame("Frame", nil, world.areaRoot)
+        frame:SetSize(UNITS, UNITS * ASPECT)
+        frame:Hide()
+        space.frame = frame
+    end
+    return space.frame
 end
 
 ---Works out where a space's map lies on the map shown.
@@ -348,29 +355,34 @@ end
 
 ---Puts a space's frame where its map lies (measureSpace), and shows it.
 local function showSpace(world, space)
+    local frame = ensureSpaceFrame(world, space)
     -- One scale for both ways (maps lie on one another without a stretch, to a thousandth: that is split evenly)
     local width, height = (space.right - space.left) * world.width, (space.bottom - space.top) * world.height
     local scale = width / UNITS
     if space.scale ~= scale then
         space.scale = scale
-        space.frame:SetScale(scale)
+        frame:SetScale(scale)
     end
     -- (a frame's place is given in its own scaled units)
     local x = space.left * world.width / scale
     local y = -(space.top * world.height + (height - scale * UNITS * ASPECT) / 2) / scale
     if not space.isAttached or space.placedX ~= x or space.placedY ~= y then
         space.isAttached, space.placedX, space.placedY = true, x, y
-        space.frame:ClearAllPoints()
-        space.frame:SetPoint("TOPLEFT", world.areaRoot, "TOPLEFT", x, y)
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", world.areaRoot, "TOPLEFT", x, y)
     end
     if not space.isShown then
         space.isShown = true
-        space.frame:Show()
+        frame:Show()
     end
 end
 
 ---Takes a space off the map: hidden, and let go, so nothing in it hangs from the map.
 local function hideSpace(space)
+    if not space.frame then
+        space.isAttached, space.isShown = false, false
+        return
+    end
     if space.isAttached then
         space.isAttached = false
         space.frame:ClearAllPoints()
@@ -1481,6 +1493,22 @@ end
 ---------------------------------------------------------------------------------------------------------------
 -- What the quests show
 
+---Prunes sortedFeatures entries that no world references any more so abandoned/completed quests do not leak.
+local function pruneSortedFeatures()
+    for key in pairs(sortedFeatures) do
+        local isReferenced = false
+        for _, otherWorld in pairs(worlds) do
+            if otherWorld.featureByKey[key] ~= nil then
+                isReferenced = true
+                break
+            end
+        end
+        if not isReferenced then
+            sortedFeatures[key] = nil
+        end
+    end
+end
+
 ---Takes what the quests show now (MapMarks.composeFeatures). A quest showing the places it did keeps all that was
 ---made of them; only its focus and colour are taken over.
 function World.setFeatures(map, features)
@@ -1548,6 +1576,7 @@ function World.setFeatures(map, features)
         end
     end
     world.features, world.featureByKey = features, byKey
+    pruneSortedFeatures()
     world.isDirty, world.dirtyAt = true, -math.huge
 end
 
@@ -2559,6 +2588,9 @@ end
 
 ---Lets the longest unseen of what is kept go, once more is kept than the game should carry.
 local function trim(world)
+    if world.regionCount <= World.MAX_KEPT_REGIONS and world.iconCount <= World.MAX_KEPT_ICONS then
+        return
+    end
     local function letGo(kept, isShown, release, isOver)
         if not isOver(1) then
             return
@@ -2843,13 +2875,15 @@ function World.handleMapShown(map)
     end
 end
 
+local movedBoundsScratch = {}
+
 ---@return boolean isMoved The view shows past what was last looked at (a drag), or at another zoom
 local function hasViewMoved(world)
     local map = world.map
     if world.cullMapId ~= map:GetMapID() then
         return true
     end
-    local visible = ns.MapPins.getVisibleBounds(map, 0)
+    local visible = ns.MapPins.getVisibleBounds(map, 0, movedBoundsScratch)
     local cull = world.cull
     if not visible or not cull then
         return false
@@ -2912,7 +2946,8 @@ end
 ---The kept drawing's frame, for every map: followed, looked at again, worked on; the driver sleeps when none is busy.
 local function drive(elapsed)
     now = GetTime and GetTime() or (now + elapsed)
-    local isAnyBusy = false
+    local isInCombat = InCombatLockdown ~= nil and InCombatLockdown() == true
+    local isAnyBusy, isAnyWaitingForCombat = false, false
     for map, world in pairs(worlds) do
         local isOpen = world.areaRoot ~= nil and not world.isHidden and map.IsVisible ~= nil and map:IsVisible()
         if isOpen then
@@ -2920,8 +2955,14 @@ local function drive(elapsed)
             followOpenWorld(world, map, elapsed)
         end
         updateIfSettled(world, map)
-        if world.todo[1] or world.isDirty then
+        if world.isDirty then
             isAnyBusy = true
+        elseif world.todo[1] then
+            if not isOpen and isInCombat then
+                isAnyWaitingForCombat = true -- paused during combat while closed; woken on PLAYER_REGEN_ENABLED
+            else
+                isAnyBusy = true
+            end
         end
         workIfDue(world, isOpen)
     end
@@ -2932,6 +2973,9 @@ local function drive(elapsed)
         end
     end
     if not isAnyBusy and driver then
+        if isAnyWaitingForCombat and driver.RegisterEvent then
+            driver:RegisterEvent("PLAYER_REGEN_ENABLED")
+        end
         driver:Hide()
     end
 end
@@ -2943,6 +2987,14 @@ local function ensureDriver()
         driver:SetScript("OnUpdate", function(_, elapsed)
             ns.Timing.measure("kept map drawing (a frame's share)", drive, elapsed)
         end)
+        if driver.SetScript then
+            driver:SetScript("OnEvent", function(self)
+                if self.UnregisterEvent then
+                    self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+                end
+                self:Show()
+            end)
+        end
     end
     if driver then
         driver:Show()
@@ -3016,7 +3068,8 @@ end
 
 ---The quests whose shown walks in a space pass within a few pixels of a point, added to `areas`.
 local function findWalksUnder(world, space, localX, localY, areas)
-    local lineReach = 4 / (space.pixels or 1)
+    local pixels = space.pixels and space.pixels > 0 and space.pixels or 1
+    local lineReach = 4 / pixels
     for featureKey, byLevel in pairs(space.trails) do
         local trail, feature = byLevel.shown, world.featureByKey[featureKey]
         for _, walk in ipairs(trail and trail.isShown and feature and trail.walks or NONE) do
@@ -3041,8 +3094,8 @@ local function findWalksUnder(world, space, localX, localY, areas)
 end
 
 -- A visit's context for the spawn marks under a point (findSpotsUnder): refilled for each, so a visit makes no
--- closure
-local spotVisit = {}
+-- closure or view table
+local spotVisit, spotView = {}, {}
 
 ---A shown tile's spawn marks the point is on, each by how far it is from it on screen, added to spotVisit's spots.
 local function collectSpots(tile, into)
@@ -3075,14 +3128,15 @@ local function findSpotsUnder(world, space, localX, localY, spots)
     local level = world.iconLevel0 or 1
     local perWidth = space.pixels -- pixels a width of the space
     local reach = 12 / perWidth
-    local view = { left = localX - reach, right = localX + reach, top = localY - reach, bottom = localY + reach }
+    spotView.left, spotView.right, spotView.top, spotView.bottom =
+        localX - reach, localX + reach, localY - reach, localY + reach
     spotVisit.world, spotVisit.localX, spotVisit.localY, spotVisit.perWidth, spotVisit.spots =
         world, localX, localY, perWidth, spots
     if space.index then
-        visitTiles(space.index, view, math.max(1, level - 1), collectSpots, spotVisit)
+        visitTiles(space.index, spotView, math.max(1, level - 1), collectSpots, spotVisit)
     end
     for _, overlay in pairs(space.overlays) do
-        visitTiles(overlay, view, math.max(1, level - 1), collectSpots, spotVisit)
+        visitTiles(overlay, spotView, math.max(1, level - 1), collectSpots, spotVisit)
     end
     spotVisit.world, spotVisit.spots = nil, nil
 end
@@ -3105,7 +3159,7 @@ function World.findUnder(map, x, y)
             local localY = (y - space.top) / (space.bottom - space.top) * ASPECT
             findAreasUnder(world, space, localX, localY, areas)
             findWalksUnder(world, space, localX, localY, areas)
-            if not space.isWide and space.pixels then
+            if not space.isWide and space.pixels and space.pixels > 0 then
                 findSpotsUnder(world, space, localX, localY, spots)
             end
         end
@@ -3131,6 +3185,28 @@ function World.isOnWalk(walk, x, y, reach)
     return false
 end
 
+local clearVisit, clearView = {}, {}
+
+local function clearTileSpots(tile, into)
+    local world = into.world
+    if not (world.shownTiles[tile] and tile.isLaid and tile.frame) then
+        return
+    end
+    local localX, localY, reachSq = into.localX, into.localY, into.reachSq
+    for index, spawn in ipairs(tile.points) do
+        local dx, dy = spawn.x - localX, spawn.y * ASPECT - localY
+        if dx * dx + dy * dy < reachSq then
+            tile.cleared = tile.cleared or {}
+            if not tile.cleared[index] then
+                tile.cleared[index] = true
+                rest(tile.frame.glows[index])
+                rest(tile.frame.glyphs[index])
+                world.cleared[#world.cleared + 1] = { tile, index }
+            end
+        end
+    end
+end
+
 ---Keeps the player and the party plain to see: the spawn marks near each are taken off, and put back once they
 ---have moved on.
 ---@param points { mapX: number, mapY: number, radius: number }[] Each a fraction of the map across and down, its
@@ -3153,12 +3229,15 @@ function World.clearNear(map, points)
     world.cleared = {}
     world.clearPoints = points -- (looked at again as other tiles come up: World.updateIcons)
     local level = world.iconLevel0 or 1
+    clearVisit.world = world
     for _, point in ipairs(points) do
         local x, y = point.mapX, point.mapY
         for _, space in ipairs(world.spaceList) do
             if
                 space.isShown
                 and not space.isWide
+                and space.pixels
+                and space.pixels > 0
                 and x >= space.left
                 and x <= space.right
                 and y >= space.top
@@ -3167,32 +3246,19 @@ function World.clearNear(map, points)
                 local localX = (x - space.left) / (space.right - space.left)
                 local localY = (y - space.top) / (space.bottom - space.top) * ASPECT
                 local reach = point.radius * (world.markScale or 1) / space.pixels
-                local view =
-                    { left = localX - reach, right = localX + reach, top = localY - reach, bottom = localY + reach }
-                local function visit(tile)
-                    if world.shownTiles[tile] and tile.isLaid and tile.frame then
-                        for index, spawn in ipairs(tile.points) do
-                            if (spawn.x - localX) ^ 2 + (spawn.y * ASPECT - localY) ^ 2 < reach * reach then
-                                tile.cleared = tile.cleared or {}
-                                if not tile.cleared[index] then
-                                    tile.cleared[index] = true
-                                    rest(tile.frame.glows[index])
-                                    rest(tile.frame.glyphs[index])
-                                    world.cleared[#world.cleared + 1] = { tile, index }
-                                end
-                            end
-                        end
-                    end
-                end
+                clearView.left, clearView.right = localX - reach, localX + reach
+                clearView.top, clearView.bottom = localY - reach, localY + reach
+                clearVisit.localX, clearVisit.localY, clearVisit.reachSq = localX, localY, reach * reach
                 if space.index then
-                    visitTiles(space.index, view, math.max(1, level - 1), visit)
+                    visitTiles(space.index, clearView, math.max(1, level - 1), clearTileSpots, clearVisit)
                 end
                 for _, overlay in pairs(space.overlays) do
-                    visitTiles(overlay, view, math.max(1, level - 1), visit)
+                    visitTiles(overlay, clearView, math.max(1, level - 1), clearTileSpots, clearVisit)
                 end
             end
         end
     end
+    clearVisit.world = nil
 end
 
 ---What the kept drawing shows on a map now, listed as the other drawing lists its own (its State.drawn.areas and

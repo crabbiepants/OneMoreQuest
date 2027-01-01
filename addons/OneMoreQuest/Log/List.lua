@@ -15,18 +15,22 @@ local SELECTED_EDGE, SELECTED_FILL, TAB_QUESTS = Style.SELECTED_EDGE, Style.SELE
 ---------------------------------------------------------------------------------------------------------------
 -- The list on the left
 
+local HEADING_COUNT_OPTS = {
+    font = "GameFontHighlightSmall",
+    color = COLORS.tan,
+    width = 22,
+    justify = "RIGHT",
+    isSingleLine = true,
+    noMeasure = true,
+}
+
 ---A heading with a rule running to the count on the right.
 ---@return number y Below the heading
 local function addListHeading(y, text, count, color, handleClick, data)
     local width = State.list.width
     local _, textWidth =
         State.list:addText(text:upper(), 6, y + 4, { font = "GameFontNormalSmall", color = color, isSingleLine = true })
-    State.list:addText(
-        count,
-        width - 28,
-        y + 4,
-        { font = "GameFontHighlightSmall", color = COLORS.tan, width = 22, justify = "RIGHT", isSingleLine = true }
-    )
+    State.list:addText(count, width - 28, y + 4, HEADING_COUNT_OPTS)
     State.list:addRect(6 + textWidth + 8, y + 10, math.max(width - 30 - textWidth - 20, 0), 1, COLORS.rule)
     if handleClick then
         State.list:addButton(0, y, width, 20, handleClick, data)
@@ -869,13 +873,19 @@ local function addSecondLine(textY, left, line)
         end
         subLeft = left + 16
     end
-    State.list:addText(line.subText, subLeft, textY, {
+    local subOpts = {
         font = "GameFontHighlightSmall",
         color = line.isReady and COLORS.green or COLORS.tan,
         width = subRight - subLeft,
         isSingleLine = true,
-    })
+        noMeasure = true,
+    }
+    State.list:addText(line.subText, subLeft, textY, subOpts)
 end
+
+local questTitleOpts = { font = "GameFontNormal", isSingleLine = true, noMeasure = true }
+local questWarningOpts =
+    { font = "GameFontHighlightSmall", color = COLORS.amber, isSingleLine = true, noMeasure = true }
 
 ---One quest in the list.
 ---@param line { handleClick: fun(questId: number)?, indent: number?, title: string, titleMark: string?, level: number, subText: string?, color: number[]?, isReady: boolean?, icon: string?, itemTexture: any, canShareWithParty: boolean?, chainText: string?, chainIcon: string?, partyCount: number?, warnings: string[]?, number: number?, progress: number?, isFocused: boolean?, canFocus: boolean? }
@@ -897,26 +907,19 @@ local function addListQuest(y, questId, line)
     local left = addRowLead(y, questId, line)
     local right = addRowMarks(y, questId, line)
     local title = ns.Widgets.formatQuestTitle(line.level, line.title, ns.QuestState.getGroupInfo(questId))
+    questTitleOpts.width = right - left - 4
+    questTitleOpts.color = line.color or ns.Widgets.getDifficultyColor(line.level) -- the glow alone marks the chosen quest
     State.list:addText(
         line.titleMark and (title .. " " .. line.titleMark) or title, -- (a dungeon's quest: its swirl)
         left,
         y + 5,
-        {
-            font = "GameFontNormal",
-            width = right - left - 4,
-            isSingleLine = true,
-            color = line.color or ns.Widgets.getDifficultyColor(line.level), -- the glow alone marks the chosen quest
-        }
+        questTitleOpts
     )
     addSecondLine(y + 21, left, line)
     local textY = y + 21 + (hasSecondLine and 15 or 0)
+    questWarningOpts.width = width - left - 10
     for _, warning in ipairs(warnings) do
-        State.list:addText(
-            warning,
-            left,
-            textY,
-            { font = "GameFontHighlightSmall", color = COLORS.amber, width = width - left - 10, isSingleLine = true }
-        )
+        State.list:addText(warning, left, textY, questWarningOpts)
         textY = textY + 15
     end
     -- A click opens the quest on the page and highlights it on the map, which turns to it; shift-click links it

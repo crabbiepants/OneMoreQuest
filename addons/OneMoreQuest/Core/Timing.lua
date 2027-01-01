@@ -46,14 +46,17 @@ local TRACED_SETTINGS = {
 }
 Timing.frameParts, Timing.frameCauses = {}, {} -- what of ours ran since the watcher last looked, and what asked for it
 
+local isRecording = false
+
 local function updateRecording()
-    Timing.isRecording = Timing.isOn or Timing.trace ~= nil
+    isRecording = Timing.isOn or Timing.trace ~= nil
+    Timing.isRecording = isRecording
 end
 
 ---Runs fn, and while timing or tracing adds its milliseconds to the part of that name: the opening's, and the frame's.
 function Timing.measure(name, fn, ...)
     ns.noteActivity(name)
-    if not Timing.isRecording then
+    if not isRecording then
         return fn(...)
     end
     local started = getMilliseconds()
@@ -78,11 +81,11 @@ end
 ---fn, measured under that name while timing or tracing, and otherwise called as it is: for the handlers that run
 ---every frame (an OnUpdate), whose cost is small each time and adds up
 function Timing.timed(name, fn)
-    return function(...)
-        if not Timing.isRecording then
-            return fn(...)
+    return function(self, elapsed)
+        if not isRecording then
+            return fn(self, elapsed)
         end
-        return Timing.measure(name, fn, ...)
+        return Timing.measure(name, fn, self, elapsed)
     end
 end
 

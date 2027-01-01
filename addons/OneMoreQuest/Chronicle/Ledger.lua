@@ -52,7 +52,7 @@ end
 
 ---@return table days [day key] = the day's record
 function Ledger.getDays()
-    local book = ns.Chronicle.getBook()
+    local book = ns.Chronicle.getBookRaw()
     book.days = book.days or {}
     return book.days
 end
@@ -216,14 +216,18 @@ local function isGathered(itemId)
     return classId == TRADE_GOODS_CLASS and GATHERED_SUBCLASSES[subclassId] == true
 end
 
+local function isSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value)
+end
+
 ---@return table source What a loot source's GUID names: its kind, the creature's or object's id, the GUID
 local function parseLootSource(guid)
     -- "Creature-0-4372-0-1-3110-0000A1B2C3": the kind first, the creature's or object's id sixth
-    local parts = {}
-    for part in guid:gmatch("[^-]+") do
-        parts[#parts + 1] = part
+    local kind, id = guid:match("^([^-]+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-([^-]+)")
+    if not kind then
+        kind = guid:match("^([^-]+)")
     end
-    return { kind = parts[1], id = tonumber(parts[6]), guid = guid }
+    return { kind = kind, id = tonumber(id), guid = guid }
 end
 
 ---Reads the open loot window's slots into lootSlots, and what the loot is on into lootSource (the first slot that
@@ -232,11 +236,17 @@ local function readLootSlots()
     lootSlots, lootSource = {}, nil
     for slot = 1, GetNumLootItems and GetNumLootItems() or 0 do
         local link = GetLootSlotLink and GetLootSlotLink(slot)
+        if isSecret(link) then
+            link = nil
+        end
         local _, _, quantity = GetLootSlotInfo(slot)
-        lootSlots[slot] =
-            { link = link, quantity = quantity or 1, itemId = link and tonumber(link:match("item:(%d+)")) }
+        lootSlots[slot] = {
+            link = link,
+            quantity = quantity or 1,
+            itemId = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil,
+        }
         local guid = not lootSource and GetLootSourceInfo and GetLootSourceInfo(slot)
-        if type(guid) == "string" then
+        if not isSecret(guid) and type(guid) == "string" then
             lootSource = parseLootSource(guid)
         end
     end
@@ -403,7 +413,11 @@ local EVENT_HANDLERS = {
         combatEndAt = getNow()
     end,
     MERCHANT_UPDATE = readRepairCost,
-    UPDATE_INVENTORY_DURABILITY = readRepairCost,
+    UPDATE_INVENTORY_DURABILITY = function()
+        if openWindows.merchant then
+            readRepairCost()
+        end
+    end,
     PLAYER_DEAD = function()
         Ledger.handleDeath()
     end,

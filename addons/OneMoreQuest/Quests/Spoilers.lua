@@ -340,7 +340,13 @@ local function getPlayerPlace()
     end
     local x, y = position:GetXY()
     local areaId = ns.Database.getAreaId(uiMapId)
-    if not areaId or not x or (x == 0 and y == 0) then
+    if
+        not areaId
+        or type(x) ~= "number"
+        or type(y) ~= "number"
+        or (issecretvalue and (issecretvalue(x) or issecretvalue(y)))
+        or (x == 0 and y == 0)
+    then
         return nil
     end
     return { zoneId = areaId, x = math.floor(x * 1000 + 0.5) / 10, y = math.floor(y * 1000 + 0.5) / 10 }

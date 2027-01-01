@@ -84,7 +84,10 @@ end
 ---@return table[] levelUps Another addon's level-ups, copied: { level, at }
 local function cleanLevelUps(given)
     local ups = {}
-    for index, up in ipairs(type(given) == "table" and given or {}) do
+    if type(given) ~= "table" then
+        return ups
+    end
+    for index, up in ipairs(given) do
         if index > MAX_LEVEL * 2 then
             break -- (a level-up a level, and a few over: no more read)
         end
@@ -119,10 +122,15 @@ local function getAvailableProviders()
 end
 
 -- A merged entry reads as its most trusted record, with the fields others filled in on top
+local MERGED_ENTRY_META = {
+    __index = function(entry, key)
+        local record = rawget(entry, "record")
+        return record and record[key]
+    end,
+}
+
 local function createEntry(record, source)
-    local entry = setmetatable({ sources = { source } }, { __index = record })
-    entry.record = record
-    return entry
+    return setmetatable({ sources = { source }, record = record }, MERGED_ENTRY_META)
 end
 
 ---@return boolean isSame A record is the same hand-in as an entry already merged
@@ -136,9 +144,14 @@ end
 
 ---@return table? entry The merged entry a provider's record is the same hand-in as, one that provider has not
 ---matched yet
-local function findMatch(byQuest, record, providerName)
-    for _, entry in ipairs(record.questId and byQuest[record.questId] or {}) do
-        if not entry.isMatchedBy or not entry.isMatchedBy[providerName] then
+local function findMatch(byQuest, matchedBy, record, providerName)
+    local candidates = record.questId and byQuest[record.questId]
+    if not candidates then
+        return nil
+    end
+    for _, entry in ipairs(candidates) do
+        local matched = matchedBy[entry]
+        if not matched or not matched[providerName] then
             if isSameHandIn(entry, record) then
                 return entry
             end
@@ -148,14 +161,18 @@ local function findMatch(byQuest, record, providerName)
 end
 
 ---Known to a more trusted provider already: only what it lacks is taken from this one.
-local function fillIn(match, record, providerName)
+local function fillIn(match, matchedBy, record, providerName)
     for _, key in ipairs(FILLABLE) do
         if match[key] == nil and record[key] ~= nil then
             rawset(match, key, record[key])
         end
     end
-    match.isMatchedBy = match.isMatchedBy or {}
-    match.isMatchedBy[providerName] = true
+    local matched = matchedBy[match]
+    if not matched then
+        matched = {}
+        matchedBy[match] = matched
+    end
+    matched[providerName] = true
     match.sources[#match.sources + 1] = providerName
 end
 
@@ -169,16 +186,16 @@ end
 ---@return table[] entries
 ---@return table levelUps From the first provider that keeps them
 local function mergeProviders()
-    local entries, byQuest, levelUps = {}, {}, {}
+    local entries, byQuest, matchedBy, levelUps = {}, {}, {}, {}
     for _, provider in ipairs(getAvailableProviders()) do
         for _, record in ipairs(readCompletions(provider)) do
             local questId = record.questId
-            local match = findMatch(byQuest, record, provider.name)
+            local match = findMatch(byQuest, matchedBy, record, provider.name)
             if match then
-                fillIn(match, record, provider.name)
+                fillIn(match, matchedBy, record, provider.name)
             elseif questId then
                 local entry = createEntry(record, provider.name)
-                entry.isMatchedBy = { [provider.name] = true }
+                matchedBy[entry] = { [provider.name] = true }
                 byQuest[questId] = byQuest[questId] or {}
                 table.insert(byQuest[questId], entry)
                 entries[#entries + 1] = entry
@@ -203,14 +220,15 @@ local function merge()
         end
     end
     -- Oldest first, as the chronicle has always kept them; the same moment in the order the providers gave them
+    local positions = {}
     for index, entry in ipairs(dated) do
-        rawset(entry, "position", index)
+        positions[entry] = index
     end
     table.sort(dated, function(first, second)
         if first.turnedInAt ~= second.turnedInAt then
             return first.turnedInAt < second.turnedInAt
         end
-        return first.position < second.position
+        return positions[first] < positions[second]
     end)
     return { entries = dated, undated = undated, levelUps = levelUps }
 end

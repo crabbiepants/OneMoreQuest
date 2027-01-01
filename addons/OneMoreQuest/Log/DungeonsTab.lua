@@ -83,11 +83,6 @@ local function getRows()
     return rows
 end
 
----Forgets the worked-out list (the quests changed).
-function DungeonsTab.invalidate()
-    cachedRows = nil
-end
-
 ---What a dungeon's card says under its name: its levels and where its way in is.
 local function composeRowText(row)
     local parts = { DungeonPage.composeLevels(row) }

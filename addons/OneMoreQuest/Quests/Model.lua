@@ -4,8 +4,14 @@ local _, ns = ...
 local Model = {}
 ns.Model = Model
 
+local cachedPlayer, cachedPlayerFrame
+
 ---@return { zoneId: number?, zoneName: string?, position: table? } player
 function Model.getPlayer()
+    local frameNumber = ns.frameNumber
+    if frameNumber > 0 and cachedPlayerFrame == frameNumber and cachedPlayer then
+        return cachedPlayer
+    end
     local position = ns.Geometry.getPlayerPosition()
     local uiMapId = position and position.uiMapId or C_Map.GetBestMapForUnit("player")
     local areaId = uiMapId and ns.Database.getAreaId(uiMapId)
@@ -17,12 +23,16 @@ function Model.getPlayer()
         local dungeon = ns.Database.getDungeonByName(zoneName)
         zoneId = dungeon and dungeon.areaId or nil
     end
-    return {
+    local player = {
         zoneId = zoneId,
         zoneName = zoneName,
         parentZoneName = zoneId and ns.Database.getZoneName(zoneId) or nil, -- the zone a subzone belongs to
         position = position,
     }
+    if frameNumber > 0 then
+        cachedPlayer, cachedPlayerFrame = player, frameNumber
+    end
+    return player
 end
 
 ---@class TrackerEntry : TrackedQuest
@@ -105,10 +115,18 @@ end
 ---@param isQuiet boolean? Nothing but the quest log's own news asked for the redraw (Core's Module.invalidate): only
 ---the quests that got further are composed again
 function Model.forgetEntries(isQuiet)
+    cachedPlayer, cachedPlayerFrame = nil, nil
     if isQuiet == true and entryCacheAt then
         forgetMovedEntries()
     else
         entryCache, entryCacheAt = {}, nil
+        if ns.frameNumber > 0 then
+            for questId in pairs(stepCache) do
+                if not ns.QuestState.isInLog(questId) then
+                    stepCache[questId] = nil
+                end
+            end
+        end
     end
     dataGeneration = dataGeneration + 1
     local key = ns.Database.getProvidersKey()
@@ -131,10 +149,12 @@ end
 ---kind, words and whether it is finished
 local function getStepKey(entry, zoneId)
     local parts = { tostring(zoneId), entry.isComplete and "c" or "o", entry.isFailed and "f" or "" }
-    for _, objective in ipairs(entry.objectives or {}) do
-        parts[#parts + 1] = tostring(objective.type)
-            .. (objective.isFinished and "+" or "-")
-            .. tostring(objective.label)
+    if entry.objectives then
+        for _, objective in ipairs(entry.objectives) do
+            parts[#parts + 1] = tostring(objective.type)
+                .. (objective.isFinished and "+" or "-")
+                .. tostring(objective.label)
+        end
     end
     return table.concat(parts, ":")
 end
@@ -219,8 +239,10 @@ local function addZones(entry, questId, step)
     end
     entry.categoryName = ns.Database.getCategoryName(entry.categoryId, ns.QuestState.getLogHeader(questId))
     local zoneIds = { step.zoneId }
-    for _, zoneId in ipairs(step.otherZoneIds or {}) do
-        zoneIds[#zoneIds + 1] = zoneId
+    if step.otherZoneIds then
+        for _, zoneId in ipairs(step.otherZoneIds) do
+            zoneIds[#zoneIds + 1] = zoneId
+        end
     end
     if step.zoneId ~= ns.Location.UNKNOWN_ZONE_ID then
         entry.otherZonesText = Model.composeOtherZonesText(zoneIds, true)
@@ -247,8 +269,7 @@ function Model.composeEntry(questId, player)
     addZones(entry, questId, step)
     entry.distance, entry.direction, entry.nearestPlace =
         ns.Geometry.getNearest(step.places, player.position, ns.Database.getUiMapId)
-    entry.chainIndex, entry.chainTotal = ns.Chain.getStep(questId)
-    entry.unlockIds, entry.requiredIds = ns.Chain.getUnlockedQuestIds(questId), ns.Chain.getRequiredQuestIds(questId)
+    entry.chainIndex, entry.chainTotal, entry.unlockIds, entry.requiredIds = ns.Chain.getQuestLinks(questId)
     local item = ns.QuestState.getItem(questId)
     if item and (not entry.isComplete or item.shouldShowWhenComplete) then
         entry.item = item
@@ -360,10 +381,12 @@ function Model.getDoneShare(entry)
         return 1
     end
     local done, wanted = 0, 0
-    for _, objective in ipairs(entry.objectives or {}) do
-        local required = math.max(objective.required or 1, 1)
-        done = done + math.min((objective.fulfilled or 0) / required, 1)
-        wanted = wanted + 1
+    if entry.objectives then
+        for _, objective in ipairs(entry.objectives) do
+            local required = math.max(objective.required or 1, 1)
+            done = done + math.min((objective.fulfilled or 0) / required, 1)
+            wanted = wanted + 1
+        end
     end
     return wanted > 0 and done / wanted or 0
 end
@@ -426,9 +449,12 @@ function Model.isTurnInShown(questId)
         return choice == "shown"
     end
     local finishedBy = ns.Database.getQuestField(questId, "finishedBy")
-    for _, npcId in ipairs(type(finishedBy) == "table" and finishedBy[1] or {}) do
-        if ns.Spoilers.hasMet(npcId) then
-            return true
+    local npcIds = type(finishedBy) == "table" and finishedBy[1]
+    if npcIds then
+        for _, npcId in ipairs(npcIds) do
+            if ns.Spoilers.hasMet(npcId) then
+                return true
+            end
         end
     end
     return false
@@ -535,12 +561,14 @@ local function joinGroups(groups, isEntryBefore)
     return #list.entries > 0 and { list } or {}
 end
 
+local NO_OPTIONS = {}
+
 ---@param activeQuestId number? The quest the player picked as active; nil or an untracked one means none
 ---@param options { questIds: number[]?, collapsedZones: table?, isExpandedByDefault: boolean? }? Defaults: the
 ---tracked quests, the tracker's collapsed zones, other zones collapsed
 ---@return { groups: TrackerGroup[], activeQuestId: number?, questCount: number }
 function Model.compose(activeQuestId, options)
-    options = options or {}
+    options = options or NO_OPTIONS
     local player = Model.getPlayer()
     local groups, groupsByZoneId, isPresent = {}, {}, {}
     local collapsedZones = options.collapsedZones or ns.settings.collapsedZones
@@ -607,6 +635,7 @@ ns.registerModule({
     invalidate = Model.forgetEntries, -- every redraw of everything: the log, bags, zone or level changed
     changes = {
         ZONE_CHANGED = function()
+            cachedPlayer, cachedPlayerFrame = nil, nil
             local player = Model.getPlayer()
             local zone = tostring(player.zoneId) .. ":" .. tostring(player.zoneName)
             local changed = zone ~= lastZone

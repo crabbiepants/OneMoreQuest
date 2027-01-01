@@ -436,6 +436,7 @@ local function createRow()
         end
     end)
     row.mark:SetScript("OnEnter", function(self)
+        Tracker.wakeWatcher()
         if not row.entry then
             return
         end
@@ -459,7 +460,10 @@ local function createRow()
     row.mark:Hide()
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row:SetScript("OnClick", handleRowClick)
-    row:SetScript("OnEnter", showTooltip)
+    row:SetScript("OnEnter", function(self)
+        Tracker.wakeWatcher()
+        showTooltip(self)
+    end)
     row:SetScript("OnLeave", hideTooltip)
     return row
 end
@@ -753,17 +757,18 @@ local function forgetQuestSpoilers()
 end
 
 ---The quest's mark before its title, exactly as the map draws it.
-local function setTitleMark(row, entry)
-    ns.MapMarks.applyMarkLook(row.mark, {
-        kind = entry.isTurnIn and "turnIn" or "objective",
-        questId = entry.questId,
-        number = entry.number,
-        glyph = ns.MapMarks.getQuestGlyph(entry.questId, entry.objectives),
-        progress = entry.isTurnIn and 1 or ns.MapMarks.getProgress(entry),
-        isFocused = false,
-        lines = {},
-    }, (row:GetFrameLevel() or 1) + 1)
-    row.want.mark, row.want.indent = true, INDENT
+local setTitleMark
+do
+    local titleMark = { isFocused = false, lines = {} }
+    setTitleMark = function(row, entry)
+        titleMark.kind = entry.isTurnIn and "turnIn" or "objective"
+        titleMark.questId = entry.questId
+        titleMark.number = entry.number
+        titleMark.glyph = ns.MapMarks.getQuestGlyph(entry.questId, entry.objectives)
+        titleMark.progress = entry.isTurnIn and 1 or ns.MapMarks.getProgress(entry)
+        ns.MapMarks.applyMarkLook(row.mark, titleMark, (row:GetFrameLevel() or 1) + 1)
+        row.want.mark, row.want.indent = true, INDENT
+    end
 end
 
 ---Right of the title: the chain step, as the quest list writes it (the chain and "2 of 5", no outline); not a step of
@@ -1192,6 +1197,7 @@ local function placeBand(top, bottom)
 end
 
 local function showFilterTooltip(button)
+    Tracker.wakeWatcher()
     local filter = button.filter
     local counts = filterCounts
     GameTooltip:SetOwner(button, "ANCHOR_BOTTOM")
@@ -1240,6 +1246,7 @@ local function openSortMenu(owner)
             parent:CreateRadio(ns.L(ns.Spoilers.getPresetName(preset)), isPreset, ns.Spoilers.setPreset, preset)
         end
     end)
+    Tracker.wakeWatcher()
 end
 
 ---A small square button of the band: dark with a bronze rim, gold-rimmed while chosen, the game's art in it.
@@ -1317,6 +1324,7 @@ function Tracker.createFilterBar()
     setBandButtonChosen(sort, false)
     sort:SetScript("OnClick", openSortMenu)
     sort:SetScript("OnEnter", function(self)
+        Tracker.wakeWatcher()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine(ns.L("Order in a zone"), 1, 1, 1)
         for _, choice in ipairs(SORT_CHOICES) do
@@ -1342,6 +1350,7 @@ function Tracker.createFilterBar()
         Tracker.toggleResizing()
     end)
     resize:SetScript("OnEnter", function(self)
+        Tracker.wakeWatcher()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine(ns.L("Resize"), 1, 1, 1)
         GameTooltip:AddLine(
@@ -1442,8 +1451,20 @@ function Tracker.drawBand(isFolded, counts)
     showBandParts()
 end
 
+---Wakes the hover watcher when the pointer enters any part of the tracker or when a menu or resize opens.
+function Tracker.wakeWatcher()
+    if not frame or not frame.watcher then
+        return
+    end
+    if not frame.watcher:IsShown() then
+        frame.watcher:Show()
+        Tracker.watchHover()
+    end
+end
+
 ---Ten times a second, from the hover watcher: the filters come in while the pointer is on the band, and
----the dark ground "on hover" while it is on the tracker. Only what changed is set.
+---the dark ground "on hover" while it is on the tracker. Only what changed is set. Once the pointer leaves
+---both (and no menu or resize is open), the watcher hides itself so it costs nothing while idle.
 function Tracker.watchHover()
     -- (kept while its sort menu is open, which closes with the button it came from, and while resizing)
     local isMenuOpen = type(sortMenu) == "table" and sortMenu.IsShown and sortMenu:IsShown() == true
@@ -1454,12 +1475,17 @@ function Tracker.watchHover()
     if isOnBand ~= frame.filterBar:IsShown() then
         Tracker.setFiltersShown(isOnBand)
     end
+    local isOnHover = false
     if Tracker.getBackgroundMode() == "hover" then
         local isOn = frame:IsMouseOver(4, -6, -SIDE_MARGIN - 4, SIDE_MARGIN + 4) == true
+        isOnHover = isOn
         if isOn ~= frame.isHovered then
             frame.isHovered = isOn
             frame.background:SetShown(isOn)
         end
+    end
+    if not isOnBand and not isOnHover and frame.watcher and frame.watcher:IsShown() then
+        frame.watcher:Hide()
     end
 end
 
@@ -1602,6 +1628,9 @@ local function createResizeHandle(kind)
         self:SetScript("OnUpdate", nil)
         Tracker.refresh() -- the item buttons follow what shows now
     end)
+    handle:SetScript("OnHide", function(self)
+        self:SetScript("OnUpdate", nil)
+    end)
     handle:SetScript("OnEnter", function(self)
         if SetCursor then
             pcall(SetCursor, "UI_RESIZE_CURSOR")
@@ -1692,6 +1721,7 @@ function Tracker.toggleResizing()
     resizeFrame:SetShown(isResizing)
     if isResizing then
         Tracker.placeOutline()
+        Tracker.wakeWatcher()
     end
     Tracker.showResizeButton()
 end
@@ -1701,8 +1731,8 @@ function Tracker.isResizing()
     return isResizing
 end
 
----The hover watcher: ten times a second, while the tracker shows, the band's buttons and the dark ground on hover
----follow the pointer (Tracker.watchHover). One small frame, no script per row.
+---The hover watcher: ten times a second while the pointer is on the tracker (or its menu or resize outline is open),
+---the band's buttons and the dark ground on hover follow the pointer (Tracker.watchHover). Hidden at rest.
 local function createWatcher()
     local watcher = CreateFrame("Frame", nil, frame)
     local elapsed = 0
@@ -1714,6 +1744,8 @@ local function createWatcher()
         elapsed = 0
         ns.Timing.measure("tracker hover watch", Tracker.watchHover)
     end)
+    watcher:Hide()
+    frame.watcher = watcher
     return watcher
 end
 
@@ -1757,6 +1789,7 @@ function Tracker.create()
         end
         Tracker.toggleFold()
     end)
+    frame.header:SetScript("OnEnter", Tracker.wakeWatcher)
     frame.header:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
         forgetGamePlacement()
@@ -1784,6 +1817,7 @@ function Tracker.create()
     frame.foldGlow:SetBlendMode("ADD")
     frame.foldGlow:SetAlpha(0.6)
     frame.foldButton:SetScript("OnEnter", function(self)
+        Tracker.wakeWatcher()
         GameTooltip:SetOwner(self, Tracker.getTooltipAnchor())
         GameTooltip:AddLine(ns.L(Tracker.isFolded() and "Unfold the tracker" or "Fold the tracker"), 1, 1, 1)
         GameTooltip:Show()
@@ -1864,7 +1898,14 @@ end
 -- The quests whose area the player stands in (QuestState.isPlayerInArea, the game's word): a blue bar at the left of
 -- each one's lines, as the focused quest's gold bar stands at their right. Bars from a pool, placed again only when
 -- their quest's lines moved; what each drawn quest was told is kept, so the tick draws again only when one changed.
-local Here = { bars = {}, usedCount = 0, questIds = {}, wasInside = {}, count = 0, isOn = false }
+local Here = {
+    bars = {},
+    usedCount = 0,
+    questIds = {},
+    wasInside = {},
+    count = 0,
+    isOn = false,
+}
 
 function Here.begin()
     Here.usedCount, Here.count = 0, 0
@@ -1906,7 +1947,9 @@ function Here.hideUnused()
         local bar = Here.bars[index]
         if bar.isShownNow then
             bar.isShownNow = false
+            bar.top, bar.bottom = nil, nil
             bar:Hide()
+            bar:ClearAllPoints()
         end
     end
 end
@@ -1935,8 +1978,94 @@ end
 local lastProgress = {} -- [questId] = { done = objectives counted up, isReady = boolean, look = noteCount } at the last refresh
 local noteCount = 0 -- refreshes so far: which quests were looked at in this one
 local pendingFlashes = {} -- [questId] = colour of a flash still to play
-local flashes = {} -- [questId] = the quest's flash texture, made when first needed
-local fadeGroups = {} -- [questId] = the animation that fades the flash out
+local activeFlashes = {} -- [questId] = pooled flash texture currently fading out
+local placeFlash, recycleStaleFlashes
+do
+    local flashPool = {} -- free flash textures ready to reuse
+    local fadeGroups = {} -- [flash] = its AnimationGroup, when the game supports them
+
+    local function releaseFlash(flash)
+        if flash.questId ~= nil then
+            activeFlashes[flash.questId] = nil
+            flash.questId = nil
+        end
+        flash.top, flash.bottom, flash.isShownNow, flash.drawnAt = nil, nil, false, nil
+        flash:SetAlpha(0)
+        flash:Hide()
+        flash:ClearAllPoints()
+        flashPool[#flashPool + 1] = flash
+    end
+
+    local function onFlashFinished(group)
+        if group.omqFlash then
+            releaseFlash(group.omqFlash)
+        end
+    end
+
+    ---A soft band over the quest's lines that lights up and fades, when the quest has just moved on.
+    placeFlash = function(questId, top, bottom)
+        local color = pendingFlashes[questId]
+        local flash = activeFlashes[questId]
+        if not color and not flash then
+            return
+        end
+        if not flash then
+            local poolCount = #flashPool
+            if poolCount > 0 then
+                flash = flashPool[poolCount]
+                flashPool[poolCount] = nil
+            else
+                flash = content:CreateTexture(nil, "BACKGROUND", nil, 1)
+                flash:SetAlpha(0)
+                local group = flash.CreateAnimationGroup and flash:CreateAnimationGroup()
+                if type(group) == "table" then
+                    local fade = group:CreateAnimation("Alpha")
+                    fade:SetFromAlpha(0.55)
+                    fade:SetToAlpha(0)
+                    fade:SetDuration(FLASH_SECONDS)
+                    fade:SetSmoothing("OUT")
+                    group.omqFlash = flash
+                    group:SetScript("OnFinished", onFlashFinished)
+                    fadeGroups[flash] = group
+                end
+            end
+            flash.questId = questId
+            activeFlashes[questId] = flash
+        end
+        flash.drawnAt = noteCount
+        if flash.top ~= top or flash.bottom ~= bottom then -- (placed again only when its quest's lines moved)
+            flash.top, flash.bottom = top, bottom
+            flash:ClearAllPoints()
+            flash:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -(top - 2))
+            flash:SetPoint("BOTTOMRIGHT", content, "TOPRIGHT", -2, -(bottom + 2))
+        end
+        if not flash.isShownNow then
+            flash.isShownNow = true
+            flash:Show()
+        end
+        if color then
+            pendingFlashes[questId] = nil
+            flash:SetColorTexture(color[1], color[2], color[3], 1)
+            local group = fadeGroups[flash]
+            if group then
+                group:Stop()
+                group:Play()
+            end
+        end
+    end
+
+    recycleStaleFlashes = function()
+        for _, flash in pairs(activeFlashes) do
+            if flash.drawnAt ~= noteCount then
+                local group = fadeGroups[flash]
+                if group then
+                    group:Stop()
+                end
+                releaseFlash(flash)
+            end
+        end
+    end
+end
 
 ---Notes what moved since the last look: a count went up, or the quest became ready to hand in. The first look
 ---after logging in only takes note, so nothing flashes for progress made before. A quest not drawn (the tracker
@@ -1961,48 +2090,6 @@ local function noteProgress(entry, isDrawn)
         last.done, last.isReady, last.look = done, entry.isTurnIn == true, noteCount
     else
         lastProgress[entry.questId] = { done = done, isReady = entry.isTurnIn == true, look = noteCount }
-    end
-end
-
----A soft band over the quest's lines that lights up and fades, when the quest has just moved on.
-local function placeFlash(questId, top, bottom)
-    local flash = flashes[questId]
-    if not flash then
-        flash = content:CreateTexture(nil, "BACKGROUND", nil, 1)
-        flash:SetAlpha(0)
-        local group = flash.CreateAnimationGroup and flash:CreateAnimationGroup()
-        if type(group) == "table" then
-            local fade = group:CreateAnimation("Alpha")
-            fade:SetFromAlpha(0.55)
-            fade:SetToAlpha(0)
-            fade:SetDuration(FLASH_SECONDS)
-            fade:SetSmoothing("OUT")
-            group:SetScript("OnFinished", function()
-                flash:SetAlpha(0)
-            end)
-            fadeGroups[questId] = group
-        end
-        flashes[questId] = flash
-    end
-    if flash.top ~= top or flash.bottom ~= bottom then -- (placed again only when its quest's lines moved)
-        flash.top, flash.bottom = top, bottom
-        flash:ClearAllPoints()
-        flash:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -(top - 2))
-        flash:SetPoint("BOTTOMRIGHT", content, "TOPRIGHT", -2, -(bottom + 2))
-    end
-    if not flash.isShownNow then
-        flash.isShownNow = true
-        flash:Show()
-    end
-    local color = pendingFlashes[questId]
-    if color then
-        pendingFlashes[questId] = nil
-        flash:SetColorTexture(color[1], color[2], color[3], 1)
-        local group = fadeGroups[questId]
-        if group then
-            group:Stop()
-            group:Play()
-        end
     end
 end
 
@@ -2034,6 +2121,23 @@ local function getOrderKey(model)
     return table.concat(parts, ","), activeEntry
 end
 
+local function hasHintsOfferChanged()
+    if not isOfferWatched then
+        return false
+    end
+    local now = GetTime and GetTime() or 0
+    if now < offerCheckAt then
+        return false
+    end
+    offerCheckAt = now + OFFER_CHECK_SECONDS
+    for index = 1, drawnOfferCount do
+        if ns.Spoilers.isHintOffered(drawnOfferQuestIds[index]) ~= drawnOffers[index] then
+            return true
+        end
+    end
+    return false
+end
+
 ---Every second: drawn again only for a time left counting down, when the player has walked far enough that the
 ---order of the quests changed (listed by distance), or into or out of a quest's area (its bar). Walking on otherwise, only the waypoint followed moves to the
 ---nearest place: nothing on the tracker says how far anything is. Standing still, nothing is done at all.
@@ -2041,11 +2145,15 @@ function Tracker.tick()
     if not frame then
         return
     end
+    if not frame:IsShown() and not activeQuestId and not hasTimer and Here.count == 0 and not isOfferWatched then
+        return
+    end
     local position = ns.Geometry.getPlayerPosition()
     local isMoved = not refreshedAt
         or (position and position.uiMapId) ~= refreshedAt.uiMapId
         or (
             position
+            and (position.north ~= refreshedAt.north or position.west ~= refreshedAt.west)
             and ns.Geometry.getDistance(position.north, position.west, refreshedAt.north, refreshedAt.west)
                 >= TICK_YARDS
         )
@@ -2061,22 +2169,8 @@ function Tracker.tick()
         followFocused(activeEntry)
         refreshedAt.north, refreshedAt.west = position and position.north, position and position.west
     end
-    if Here.hasChanged() then
+    if Here.hasChanged() or hasHintsOfferChanged() then
         Tracker.refresh()
-        return
-    end
-    -- Now and then, while "Need a hint?" may offer itself: drawn again once a quest's offer came (or went)
-    if isOfferWatched then
-        local now = GetTime and GetTime() or 0
-        if now >= offerCheckAt then
-            offerCheckAt = now + OFFER_CHECK_SECONDS
-            for index = 1, drawnOfferCount do
-                if ns.Spoilers.isHintOffered(drawnOfferQuestIds[index]) ~= drawnOffers[index] then
-                    Tracker.refresh()
-                    return
-                end
-            end
-        end
     end
 end
 
@@ -2097,11 +2191,12 @@ local function beginDrawing()
     Tracker.applySize()
     hasTimer = false
     local position = ns.Geometry.getPlayerPosition()
-    refreshedAt = {
-        uiMapId = position and position.uiMapId,
-        north = position and position.north,
-        west = position and position.west,
-    }
+    if not refreshedAt then
+        refreshedAt = {}
+    end
+    refreshedAt.uiMapId = position and position.uiMapId
+    refreshedAt.north = position and position.north
+    refreshedAt.west = position and position.west
     usedRowCount, cursor, usedBandCount = 0, 0, 0
     Here.begin()
     return model
@@ -2169,6 +2264,11 @@ local function noteUndrawnQuests(model)
             if not last or last.look ~= noteCount then
                 noteProgress(entry, false)
             end
+        end
+    end
+    for questId, last in pairs(lastProgress) do
+        if last.look ~= noteCount then
+            lastProgress[questId] = nil
         end
     end
 end
@@ -2283,17 +2383,24 @@ end
 local function hideUnusedRows()
     flushRow()
     for index = usedRowCount + 1, #rows do
-        rows[index]:Hide()
+        local row = rows[index]
+        if row:IsShown() then
+            row:Hide()
+            row:ClearAllPoints()
+        end
     end
     for index = usedBandCount + 1, #bands do
         local band = bands[index]
         if band.isShownNow then
             band.isShownNow = false
+            band.top, band.bottom = nil, nil
             for _, part in ipairs(band.parts) do
                 part:Hide()
+                part:ClearAllPoints()
             end
         end
     end
+    recycleStaleFlashes()
     Here.hideUnused()
 end
 
@@ -2484,5 +2591,10 @@ ns.registerModule({
     },
     refresh = Tracker.refresh,
     tick = Tracker.tick, -- distances change as the player moves, and time left counts down
-    afterCombat = Tracker.refresh, -- quest item buttons could not move during the fight
+    afterCombat = function()
+        -- (when trackerInCombat ~= "show", handleCombatEvent already refreshed on PLAYER_REGEN_ENABLED)
+        if ns.settings.trackerInCombat == "show" then
+            Tracker.refresh()
+        end
+    end, -- quest item buttons could not move during the fight
 })

@@ -65,14 +65,15 @@ try {
   const lines = [
     "local _, ns = ...",
     "",
-    "-- Items a profession makes: [item] = { profession's skill line, skill its recipe needs (0: not known) }. Generated from the",
-    `-- game's own data (build ${build}) by tools/data/make-crafted-items.ts; do not edit by hand.`,
+    "-- Items a profession makes: [item] = skillLine * 1000 + minSkill (0 when recipe skill is not known). Packed into",
+    `-- one integer per item to avoid thousands of sub-tables. Generated from the game's own data (build ${build}) by`,
+    "-- tools/data/make-crafted-items.ts; do not edit by hand.",
     `-- ${used.map((skill) => `${skill} ${professions.get(skill)}`).join(", ")}`,
     "ns.CraftedItems = {",
   ];
   for (const item of [...crafted.keys()].sort((a, b) => a - b)) {
     const [skillLine, rank] = crafted.get(item) ?? [0, 0];
-    lines.push(`    [${item}] = { ${skillLine}, ${rank} },`);
+    lines.push(`    [${item}] = ${skillLine * 1000 + rank},`);
   }
   lines.push("}");
   const target = join(addon, "Data", "CraftedItems.lua");

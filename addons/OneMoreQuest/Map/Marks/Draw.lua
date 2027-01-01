@@ -25,26 +25,15 @@ end
 local MAX_FOREIGN_PIN_SIZE = 48 -- anything bigger on the canvas is a layer or an overlay, not a pin
 local FOREIGN_PIN_INSET = 0.2 -- a pin's frame is larger than its picture: this much of it, on each side, is room our marks may use
 
----Other addons' and the game's pins on the map, where they are in our mark layer's units: what our marks keep
----clear of. Our own layers, hidden pins and anything larger than a pin are left out.
----@return { left: number, top: number, right: number, bottom: number }[] rects
----@param skipped table? [frame] = true for pins to leave out: the entrance icons our dungeon marks sit on
-function MapMarks.getForeignPins(canvas, skipped)
-    local rects = {}
-    if not State.markLayer or not canvas.GetChildren then
-        return rects
-    end
-    local layerScale = State.markLayer:GetEffectiveScale()
-    local canvasScale = canvas:GetEffectiveScale()
-    local canvasLeft, canvasTop = canvas:GetLeft(), canvas:GetTop()
-    if not canvasLeft or not canvasTop or not layerScale or layerScale <= 0 then
-        return rects
-    end
-    for _, child in ipairs({ canvas:GetChildren() }) do
+local function addForeignPinChildren(rects, skipped, layerScale, canvasScale, canvasLeft, canvasTop, ...)
+    for index = 1, select("#", ...) do
+        local child = select(index, ...)
         -- Shown and seen: the game's own marks this addon made see-through take no room
         if
-            child ~= State.markLayer
+            child
+            and child ~= State.markLayer
             and child ~= State.areaLayer
+            and not (child.IsForbidden and child:IsForbidden())
             and child:IsShown()
             and (child:GetAlpha() or 1) > 0.05
             and not (skipped and skipped[child])
@@ -62,10 +51,54 @@ function MapMarks.getForeignPins(canvas, skipped)
                         top = layerTop + insetY,
                         right = layerLeft + layerWidth - insetX,
                         bottom = layerTop + layerHeight - insetY,
+                        frame = child,
                     }
                 end
             end
         end
+    end
+end
+
+local foreignPinsCache = { at = -1 }
+
+---Other addons' and the game's pins on the map, where they are in our mark layer's units: what our marks keep
+---clear of. Our own layers, hidden pins and anything larger than a pin are left out.
+---@return { left: number, top: number, right: number, bottom: number }[] rects
+---@param skipped table? [frame] = true for pins to leave out: the entrance icons our dungeon marks sit on
+function MapMarks.getForeignPins(canvas, skipped)
+    if not State.markLayer or not canvas.GetChildren then
+        return {}
+    end
+    local layerScale = State.markLayer:GetEffectiveScale()
+    local canvasScale = canvas:GetEffectiveScale()
+    local canvasLeft, canvasTop = canvas:GetLeft(), canvas:GetTop()
+    if not canvasLeft or not canvasTop or not layerScale or layerScale <= 0 then
+        return {}
+    end
+    local now = GetTime and GetTime() or 0
+    local childCount = canvas.GetNumChildren and canvas:GetNumChildren() or -1
+    local drawId = State.drawn.drawId
+    local cache = foreignPinsCache
+    if
+        skipped == nil
+        and ns.frameNumber > 0
+        and cache.canvas == canvas
+        and cache.drawId == drawId
+        and cache.canvasScale == canvasScale
+        and cache.canvasLeft == canvasLeft
+        and cache.canvasTop == canvasTop
+        and cache.layerScale == layerScale
+        and cache.childCount == childCount
+        and now - cache.at < 0.5
+    then
+        return cache.rects
+    end
+    local rects = {}
+    addForeignPinChildren(rects, skipped, layerScale, canvasScale, canvasLeft, canvasTop, canvas:GetChildren())
+    if skipped == nil and ns.frameNumber > 0 then
+        cache.at, cache.canvas, cache.drawId = now, canvas, drawId
+        cache.canvasScale, cache.canvasLeft, cache.canvasTop = canvasScale, canvasLeft, canvasTop
+        cache.layerScale, cache.childCount, cache.rects = layerScale, childCount, rects
     end
     return rects
 end
@@ -135,14 +168,23 @@ local function addGameEntrances(map, entrances)
     end
 end
 
+local function addEntranceChildren(canvas, entrances, ...)
+    for index = 1, select("#", ...) do
+        local child = select(index, ...)
+        if child and not (child.IsForbidden and child:IsForbidden()) then
+            addLeatrixEntrance(child, entrances)
+            addMapUtilsEntrance(child, canvas, entrances)
+        end
+    end
+end
+
 ---Dungeon entrances other addons draw on the map: Leatrix Maps' icons (frames on the canvas that take no mouse,
 ---each with its row of data: kind, x and y in percent), MapUtils' and the game's own entrance pins.
 ---@return { x: number, y: number, isRaid: boolean, frame: table }[] entrances In the map's 0 to 1 units
 function MapMarks.getEntrancePins(map, canvas)
     local entrances = {}
-    for _, child in ipairs(canvas and canvas.GetChildren and { canvas:GetChildren() } or {}) do
-        addLeatrixEntrance(child, entrances)
-        addMapUtilsEntrance(child, canvas, entrances)
+    if canvas and canvas.GetChildren then
+        addEntranceChildren(canvas, entrances, canvas:GetChildren())
     end
     if map and map.EnumeratePinsByTemplate then
         addGameEntrances(map, entrances)
@@ -178,6 +220,67 @@ function MapMarks.attachToEntrances(marks, entrances)
     return attached
 end
 
+local partyClear, partyClearPool = {}, {}
+
+local function createHalo()
+    return State.areaLayer:CreateTexture(nil, "OVERLAY", nil, 7)
+end
+
+local function addPartyUnit(mapId, unit, radius, count)
+    local position = mapId and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapId, unit)
+    if not position then
+        return count
+    end
+    local x, y = position:GetXY()
+    if x and y and (x ~= 0 or y ~= 0) then
+        count = count + 1
+        local point = partyClearPool[count]
+        if not point then
+            point = {}
+            partyClearPool[count] = point
+        end
+        point.x = x * State.drawn.width * State.drawn.scale
+        point.y = y * State.drawn.height * State.drawn.scale
+        point.radius = radius
+        point.isMember = unit ~= "player"
+        point.mapX = x
+        point.mapY = y
+        partyClear[count] = point
+    end
+    return count
+end
+
+---@return boolean isSame Party/player coords match the last updateParty pass for this drawId
+local function isSamePartyCoords(count)
+    local coords = State.drawn.partyCoords
+    if State.drawn.partyDrawId ~= State.drawn.drawId or not coords or coords.count ~= count then
+        return false
+    end
+    for index = 1, count do
+        local point = partyClear[index]
+        local base = (index - 1) * 2
+        if coords[base + 1] ~= math.floor(point.x * 2 + 0.5) or coords[base + 2] ~= math.floor(point.y * 2 + 0.5) then
+            return false
+        end
+    end
+    return true
+end
+
+local function recordPartyCoords(count)
+    local coords = State.drawn.partyCoords
+    if not coords then
+        coords = {}
+        State.drawn.partyCoords = coords
+    end
+    State.drawn.partyDrawId, coords.count = State.drawn.drawId, count
+    for index = 1, count do
+        local point = partyClear[index]
+        local base = (index - 1) * 2
+        coords[base + 1] = math.floor(point.x * 2 + 0.5)
+        coords[base + 2] = math.floor(point.y * 2 + 0.5)
+    end
+end
+
 ---Keeps the party plain to see on the map: a soft dark patch under each member's dot (the game draws the dots
 ---over our marks), and no square near a member or the player. Runs after each drawing and a few times a second
 ---while the map is open, as the party moves.
@@ -187,49 +290,30 @@ function MapMarks.updateParty()
         return
     end
     local mapId = map:GetMapID()
-    local clear = {}
-    local function addUnit(unit, radius)
-        local position = mapId and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapId, unit)
-        if position then
-            local x, y = position:GetXY()
-            if x and y and (x ~= 0 or y ~= 0) then
-                clear[#clear + 1] = {
-                    x = x * State.drawn.width * State.drawn.scale,
-                    y = y * State.drawn.height * State.drawn.scale,
-                    radius = radius,
-                    isMember = unit ~= "player",
-                    mapX = x,
-                    mapY = y,
-                }
-            end
-        end
-    end
-    addUnit("player", PLAYER_CLEAR)
+    local count = addPartyUnit(mapId, "player", PLAYER_CLEAR, 0)
     if not (IsInGroup and not IsInGroup()) then -- (alone, nobody to look up)
         for _, unit in ipairs(ns.Party.getUnits()) do
-            addUnit(unit, MEMBER_CLEAR)
+            count = addPartyUnit(mapId, unit, MEMBER_CLEAR, count)
         end
+    end
+    for index = #partyClear, count + 1, -1 do
+        partyClear[index] = nil
     end
     -- Nobody moved (to half a pixel) since the last look at this drawing: nothing to do. This runs a few times a
     -- second while the map is open, and went over every spawn's icon each time.
-    local key = tostring(State.drawn.drawId)
-    for _, point in ipairs(clear) do
-        key = key .. string.format(":%.0f,%.0f", point.x * 2, point.y * 2)
-    end
-    if key == State.drawn.partyKey then
+    if isSamePartyCoords(count) then
         return
     end
-    State.drawn.partyKey = key
+    recordPartyCoords(count)
     if MapMarks.World.isOn() then
-        MapMarks.World.clearNear(map, clear) -- (the kept drawing's spawn marks: each where it is on the map)
+        MapMarks.World.clearNear(map, partyClear) -- (the kept drawing's spawn marks: each where it is on the map)
     end
     State.pools.halos.usedCount = 0
-    for _, point in ipairs(clear) do
+    for index = 1, count do
+        local point = partyClear[index]
         if point.isMember then
             -- With the areas, over their fill and under every pin: it darkens the map under the dot, nothing else
-            local halo = acquire(State.pools.halos, function()
-                return State.areaLayer:CreateTexture(nil, "OVERLAY", nil, 7)
-            end)
+            local halo = acquire(State.pools.halos, createHalo)
             halo:SetTexture(SOFT_DOT)
             halo:SetVertexColor(0, 0, 0, 0.75)
             halo:SetSize(HALO_SIZE / State.drawn.scale, HALO_SIZE / State.drawn.scale)
@@ -248,7 +332,8 @@ function MapMarks.updateParty()
     end
     for _, square in ipairs(State.drawn.squares) do
         local isClear = true
-        for _, point in ipairs(clear) do
+        for index = 1, count do
+            local point = partyClear[index]
             if (square.x - point.x) ^ 2 + (square.y - point.y) ^ 2 < point.radius * point.radius then
                 isClear = false
                 break
@@ -501,29 +586,56 @@ local function isPartHidden(part)
 end
 
 local needStamp = 0
+local needAnchorsOf
+
+local function markAnchorNeeded(target, button)
+    if type(target) == "table" and target.omqPartOf == button and target.omqNeededAt ~= needStamp then
+        target.omqNeededAt = needStamp
+        needAnchorsOf(target, button)
+    end
+end
 
 ---Marks what a part hangs from, of its own mark's parts, as needed: a part that shows needs those it hangs from to
 ---keep their place, hidden or not (a coin's face is set against its rim).
-local function needAnchorsOf(part, button)
-    local function need(target)
-        if type(target) == "table" and target.omqPartOf == button and target.omqNeededAt ~= needStamp then
-            target.omqNeededAt = needStamp
-            needAnchorsOf(target, button)
-        end
-    end
+needAnchorsOf = function(part, button)
     if type(part.omqPoint) == "string" then
-        need(part.omqRelativeTo) -- (placed by Widgets.place: its one point)
+        markAnchorNeeded(part.omqRelativeTo, button) -- (placed by Widgets.place: its one point)
     else
         local saved = part.omqRest
         if saved and saved.isResting and saved.isLetGo then
             for position = 2, saved.count * 5, 5 do
-                need(saved[position])
+                markAnchorNeeded(saved[position], button)
             end
         else
-            for index = 1, #(part.omqHeldBy or {}) do
-                need(part.omqHeldBy[index])
+            local heldBy = part.omqHeldBy
+            if heldBy then
+                for index = 1, #heldBy do
+                    markAnchorNeeded(heldBy[index], button)
+                end
             end
         end
+    end
+end
+
+local function addListedPart(parts, button, part)
+    -- (a mask shows nothing by itself, and hangs from its picture; a line has no anchors to let go this way)
+    if not part then
+        return
+    end
+    local isListed = rawget(part, "omqIsListed") -- (what it is never changes: asked of the game once)
+    if isListed == nil then
+        isListed = not part:IsObjectType("MaskTexture") and not part:IsObjectType("Line")
+        part.omqIsListed = isListed
+    end
+    if isListed then
+        parts[#parts + 1] = part
+        part.omqPartOf = button
+    end
+end
+
+local function addListedParts(parts, button, ...)
+    for index = 1, select("#", ...) do
+        addListedPart(parts, button, select(index, ...))
     end
 end
 
@@ -535,29 +647,10 @@ local function listParts(button)
         return false -- (the tests' stand-ins)
     end
     local parts = {}
-    local function add(part)
-        -- (a mask shows nothing by itself, and hangs from its picture; a line has no anchors to let go this way)
-        if not part then
-            return
-        end
-        local isListed = rawget(part, "omqIsListed") -- (what it is never changes: asked of the game once)
-        if isListed == nil then
-            isListed = not part:IsObjectType("MaskTexture") and not part:IsObjectType("Line")
-            part.omqIsListed = isListed
-        end
-        if isListed then
-            parts[#parts + 1] = part
-            part.omqPartOf = button
-        end
-    end
-    for _, region in ipairs({ button:GetRegions() }) do
-        add(region)
-    end
-    for _, child in ipairs({ button:GetChildren() }) do
-        add(child)
-    end
+    addListedParts(parts, button, button:GetRegions())
+    addListedParts(parts, button, button:GetChildren())
     if button.glow and button.glow:GetParent() ~= button then
-        add(button.glow)
+        addListedPart(parts, button, button.glow)
     end
     -- What each is held by as it was made (point by point; Widgets.place's one point is read from what it keeps)
     for _, part in ipairs(parts) do
@@ -599,12 +692,12 @@ local function restHiddenParts(button)
     for index = 1, #parts do
         local part = parts[index]
         if part.omqIsHidden then
+            local saved = part.omqRest
             if part.omqNeededAt == needStamp then
-                local saved = part.omqRest
                 if saved and saved.isResting then
                     hangBack(part, saved) -- (hidden still, and at its place again: a part that shows hangs from it)
                 end
-            else
+            elseif not (saved and saved.isResting and saved.isLetGo and isPlaceKept(part, saved)) then
                 restPart(part)
             end
         end
@@ -1030,6 +1123,9 @@ local SPARE_MARK = { kind = "giver", questId = 0, lines = { "" }, isFocused = fa
 ---@param isAhead boolean? Made before the map's first drawing (MapMarks.warmUp): on its pin layer, made now
 ---@return boolean isMade
 function MapMarks.makeSpareButtons(map, count, isAhead)
+    if not ns.settings.shouldShowMapPins or not MapMarks.World.isOn() then
+        return false
+    end
     MapMarks.useMap(map)
     local pool, drawn = State.pools.marks, State.drawn
     if isAhead and not drawn.pinLayer and map.GetCanvas and map:GetCanvas() then
@@ -1213,12 +1309,12 @@ local WARM_UP = { delaySeconds = 8, stepSeconds = 0.05, perStep = 10, busyRetryS
 ---standing still (walking, the minimap and the tracker have their own work); the map opened meanwhile, its own
 ---drawing takes over (and makes the rest ahead as it stays open: warmAhead).
 function MapMarks.warmUp()
-    if not C_Timer or not C_Timer.After then
+    if not C_Timer or not C_Timer.After or not ns.settings.shouldShowMapPins or not MapMarks.World.isOn() then
         return
     end
     local function step()
         local map = WorldMapFrame
-        if not map or map:IsShown() then
+        if not map or map:IsShown() or not ns.settings.shouldShowMapPins or not MapMarks.World.isOn() then
             return
         end
         local isBusy = (InCombatLockdown and InCombatLockdown()) or (IsPlayerMoving and IsPlayerMoving())
@@ -1254,9 +1350,19 @@ end
 ---The quests to pick up of the zones round a joined-up map worked out ahead, a zone at a time (MapMarks.warmGivers);
 ---with none left, a couple of marks made ahead.
 local function warmAhead(map, drawn)
+    if
+        drawn.warmedDrawId == drawn.drawId
+        and drawn.warmedAvailKey == ns.Availability.getChangeKey()
+        and #State.pools.marks >= SPARE_MARKS
+    then
+        return
+    end
     ns.MapPins.setView(drawn.view, drawn.viewBounds, drawn.viewZones)
     if not ns.Timing.measure("quests to pick up worked out ahead", MapMarks.warmGivers, drawn.mapId) then
-        ns.Timing.measure("marks made ahead", MapMarks.makeSpareButtons, map)
+        if not ns.Timing.measure("marks made ahead", MapMarks.makeSpareButtons, map) then
+            drawn.warmedDrawId = drawn.drawId
+            drawn.warmedAvailKey = ns.Availability.getChangeKey()
+        end
     end
 end
 

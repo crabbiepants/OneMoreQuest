@@ -8,6 +8,7 @@ local MapDock = {}
 ns.MapDock = MapDock
 
 local isCreated = false
+local isCombatApplyPending = false -- MapDock.apply deferred protected work while in combat
 local panelToggle -- the arrow at the map's lower right corner that folds the quest panels away or back
 local isSettling = false -- MapDock.apply called once the map and other addons have laid out (MapDock.settle)
 local placeGiverToggle -- defined with the button, below
@@ -30,30 +31,62 @@ local function isNativeBorderShown(map)
     return nineSlice:IsShown() == true and (nineSlice:GetAlpha() or 1) > 0
 end
 
----@return boolean isDrawn The frame or a frame inside it draws something: a texture or text that is shown. The
----game keeps invisible frames round the map that only hold space, such as the one above it for the title.
-local function isDrawn(frame, depth)
-    for _, region in ipairs({ frame:GetRegions() }) do
-        if region:IsShown() and (region:GetAlpha() or 1) > 0 then
-            return true
-        end
-    end
-    if depth >= 2 then
-        return false
-    end
-    for _, child in ipairs({ frame:GetChildren() }) do
-        if child:IsShown() and (child:GetAlpha() or 1) > 0 and isDrawn(child, depth + 1) then
+local function isForbidden(frame)
+    return frame and frame.IsForbidden ~= nil and frame:IsForbidden() == true
+end
+
+local isDrawn
+
+local function hasDrawnRegion(...)
+    for index = 1, select("#", ...) do
+        local region = select(index, ...)
+        if region and not isForbidden(region) and region:IsShown() and (region:GetAlpha() or 1) > 0 then
             return true
         end
     end
     return false
 end
 
----@return number[]? color The colour of a map addon's title bar: its first plain-coloured picture, as Leatrix
----Maps draws its bar; nil when it has none or it is a picture with its own colours
-local function getBarColor(bar)
-    for _, region in ipairs({ bar:GetRegions() }) do
-        if type(region.GetObjectType) == "function" and region:GetObjectType() == "Texture" and region:IsShown() then
+local function hasDrawnChild(depth, ...)
+    for index = 1, select("#", ...) do
+        local child = select(index, ...)
+        if
+            child
+            and not isForbidden(child)
+            and child:IsShown()
+            and (child:GetAlpha() or 1) > 0
+            and isDrawn(child, depth)
+        then
+            return true
+        end
+    end
+    return false
+end
+
+---@return boolean isDrawn The frame or a frame inside it draws something: a texture or text that is shown. The
+---game keeps invisible frames round the map that only hold space, such as the one above it for the title.
+isDrawn = function(frame, depth)
+    if isForbidden(frame) then
+        return false
+    end
+    if hasDrawnRegion(frame:GetRegions()) then
+        return true
+    end
+    if depth >= 2 then
+        return false
+    end
+    return hasDrawnChild(depth + 1, frame:GetChildren())
+end
+
+local function findBarColorRegion(...)
+    for index = 1, select("#", ...) do
+        local region = select(index, ...)
+        if
+            region
+            and type(region.GetObjectType) == "function"
+            and region:GetObjectType() == "Texture"
+            and region:IsShown()
+        then
             local red, green, blue = region:GetVertexColor()
             -- A white tint means the picture keeps its own colours, which cannot be read
             if red and not (red > 0.95 and green > 0.95 and blue > 0.95) then
@@ -62,6 +95,12 @@ local function getBarColor(bar)
         end
     end
     return nil
+end
+
+---@return number[]? color The colour of a map addon's title bar: its first plain-coloured picture, as Leatrix
+---Maps draws its bar; nil when it has none or it is a picture with its own colours
+local function getBarColor(bar)
+    return findBarColorRegion(bar:GetRegions())
 end
 
 ---The game's own quest panel seen, or kept out of sight (the gamepad interface: open, under the window). Only its
@@ -103,14 +142,11 @@ local function isBarAcross(child, left, right, width)
     return childLeft < right and childRight > left and childRight - childLeft >= width / 2 and isDrawn(child, 0)
 end
 
----The bars a map addon sets right on top of the map's picture and right under it (a title bar, a footer with
----coordinates), told by where they stand against the picture's top and bottom.
----@return number topExtra, number bottomExtra, table? topBar How far they reach past the picture, and the bar on top
-local function findMapBars(map, container, top, bottom)
-    local left, right, width = container:GetLeft(), container:GetRight(), container:GetWidth()
+local function scanMapBars(container, left, right, width, top, bottom, ...)
     local topExtra, bottomExtra, topBar = 0, 0, nil
-    for _, child in ipairs({ map:GetChildren() }) do
-        if child ~= container and isBarAcross(child, left, right, width) then
+    for index = 1, select("#", ...) do
+        local child = select(index, ...)
+        if child and child ~= container and not isForbidden(child) and isBarAcross(child, left, right, width) then
             local childTop, childBottom = child:GetTop(), child:GetBottom()
             if math.abs(childBottom - top) <= EDGE_TOLERANCE and childTop - top > topExtra then
                 topExtra, topBar = childTop - top, child
@@ -120,6 +156,14 @@ local function findMapBars(map, container, top, bottom)
         end
     end
     return topExtra, bottomExtra, topBar
+end
+
+---The bars a map addon sets right on top of the map's picture and right under it (a title bar, a footer with
+---coordinates), told by where they stand against the picture's top and bottom.
+---@return number topExtra, number bottomExtra, table? topBar How far they reach past the picture, and the bar on top
+local function findMapBars(map, container, top, bottom)
+    local left, right, width = container:GetLeft(), container:GetRight(), container:GetWidth()
+    return scanMapBars(container, left, right, width, top, bottom, map:GetChildren())
 end
 
 ---Stands the panels beside what is seen of the map. With the game's border that is the map window itself. A
@@ -150,7 +194,7 @@ end
 ---Lets the game's window layout take in the room set aside beside the map. When another addon keeps the map where the
 ---player moved it (Compatibility: placesMap), the map stays there instead of going to the layout's usual spot.
 local function updatePanelPositions(map)
-    if not UpdateUIPanelPositions then
+    if not UpdateUIPanelPositions or (InCombatLockdown and InCombatLockdown()) then
         return
     end
     local points = {}
@@ -231,7 +275,7 @@ local function findMapHandles(map)
     local mapScale = map:GetEffectiveScale()
     for _, child in ipairs({ map:GetChildren() }) do
         local isOurs = child == (ns.Log.getWindow and ns.Log.getWindow())
-        if not isOurs and child.GetScript and child.IsShown and child:IsShown() then
+        if not isOurs and not isForbidden(child) and child.GetScript and child.IsShown and child:IsShown() then
             findHandleIn(child, mapScale, top, right, bottom)
         end
     end
@@ -516,8 +560,11 @@ end
 local function reserveRoom(map, isDocked)
     local windowWidth = ns.Log.getPanelWidth() * ns.Log.getWindowScale()
     local extraWidth = isDocked and math.max(0, math.floor(windowWidth - getOpenPanelWidth(map) + 0.5)) or 0
-    if isResizing then
-        return -- (the map stays where it is while the grip is dragged: laid out again once let go)
+    if isResizing or (InCombatLockdown and InCombatLockdown()) then
+        if InCombatLockdown and InCombatLockdown() then
+            isCombatApplyPending = true
+        end
+        return -- (the map stays where it is while the grip is dragged, or in combat: laid out again once clear)
     end
     if SetUIPanelAttribute and map:GetAttribute("UIPanelLayout-extraWidth") ~= extraWidth then
         SetUIPanelAttribute(map, "extraWidth", extraWidth)
@@ -573,13 +620,15 @@ local function closeNativePanel(map)
         return
     end
     if type(map.QuestLog) == "table" and map.QuestLog:IsShown() and map.SetQuestLogPanelShown then
-        map:SetQuestLogPanelShown(false)
-        -- The map had already set aside room for its own panel; give that room back to the map
-        if map.UpdateSpacerFrameAnchoring then
-            map:UpdateSpacerFrameAnchoring()
+        if not (InCombatLockdown and InCombatLockdown()) then
+            map:SetQuestLogPanelShown(false)
+            -- The map had already set aside room for its own panel; give that room back to the map
+            if map.UpdateSpacerFrameAnchoring then
+                map:UpdateSpacerFrameAnchoring()
+            end
         end
     end
-    if type(map.SidePanelToggle) == "table" then
+    if type(map.SidePanelToggle) == "table" and not (InCombatLockdown and InCombatLockdown()) then
         map.SidePanelToggle:Hide() -- the arrow that reopens the native panel (the gamepad's: the game hides it)
     end
 end
@@ -588,6 +637,9 @@ end
 ---map goes, the arrow that opens the game's quest panel returns, and on an open map the game's panel comes back
 ---straight away.
 local function handBackMap(map)
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
     hasTakenOver = false
     setNativePanelSeen(map, true)
     if SetUIPanelAttribute then
@@ -999,7 +1051,13 @@ end
 ---each frame's own units times its scale, as addons' buttons may be scaled otherwise than ours)
 local function isCovered(frames, left, bottom, right, top)
     for _, frame in ipairs(frames) do
-        if frame ~= giverToggle and frame ~= panelToggle and frame.IsVisible and frame:IsVisible() then
+        if
+            frame ~= giverToggle
+            and frame ~= panelToggle
+            and not isForbidden(frame)
+            and frame.IsVisible
+            and frame:IsVisible()
+        then
             local frameLeft, frameBottom, width, height = frame:GetRect()
             local scale = frame:GetEffectiveScale() or 1
             if frameLeft and width and width > 0 and width <= MAX_BUTTON_SIZE and height <= MAX_BUTTON_SIZE then
@@ -1114,6 +1172,10 @@ function MapDock.openMap()
         return
     end
     isLogAskedFor = true
+    if InCombatLockdown and InCombatLockdown() then
+        MapDock.apply()
+        return
+    end
     if not map:IsShown() then
         ShowUIPanel(map)
         isLogAskedFor = true -- (the map's showing looked at the dock already: asked for still)
@@ -1150,8 +1212,8 @@ function MapDock.toggle()
         return
     end
     if map:IsShown() and shownVersion == "log" then
-        if MapDock.isMapHandsOff() then
-            return -- (the gamepad's: the map closes by the game's own keys)
+        if MapDock.isMapHandsOff() or (InCombatLockdown and InCombatLockdown()) then
+            return -- (the gamepad's or combat: the map closes by the game's own keys)
         end
         HideUIPanel(map)
     else
@@ -1360,23 +1422,22 @@ local playerMapId -- the map the player was last seen on
 ---Keeps an open map on the player: when the player walks onto another map while the open map still shows
 ---the one just left, the map turns to the new one. A map the player browsed away to is left alone.
 function MapDock.followPlayer()
+    local map = WorldMapFrame
+    if not (ns.settings.shouldMapFollowPlayer and map and map:IsShown()) then
+        return
+    end
     local newMapId = C_Map.GetBestMapForUnit("player")
     if not newMapId or newMapId == playerMapId then
         return
     end
-    local map = WorldMapFrame
-    local isFollowing = ns.settings.shouldMapFollowPlayer
-    if
-        isFollowing
-        and playerMapId
-        and map
-        and map:IsShown()
-        and map:GetMapID() == playerMapId
-        and not MapDock.isMapHandsOff()
-    then
+    if playerMapId and map:GetMapID() == playerMapId and not MapDock.isMapHandsOff() then
         map:SetMapID(newMapId)
     end
     playerMapId = newMapId
+end
+
+local function notePlayerMap()
+    playerMapId = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or playerMapId
 end
 
 function MapDock.create()
@@ -1438,11 +1499,17 @@ function MapDock.create()
         end)
     end
     WorldMapFrame:HookScript("OnShow", function()
+        notePlayerMap()
         areHandlesKnown = false -- (a map addon's own handles: looked for again, once it has made them)
         shownAt = GetTime and GetTime()
         -- Opened by the quest log's key: its version, with the panels, in the windowed map, as the game's own quest
         -- log key; by anything asking for the log (MapDock.open) the same; otherwise the map key's version
-        if isLogKeyDown() and isReplacing() and not MapDock.isMapHandsOff() then
+        if
+            isLogKeyDown()
+            and isReplacing()
+            and not MapDock.isMapHandsOff()
+            and not (InCombatLockdown and InCombatLockdown())
+        then
             isLogAskedFor = true
             minimizeForLog(WorldMapFrame)
         end
@@ -1472,6 +1539,9 @@ function MapDock.create()
             C_Timer.After(0, MapDock.open)
         elseif isMapWanted and C_Timer then
             C_Timer.After(0, function()
+                if InCombatLockdown and InCombatLockdown() then
+                    return
+                end
                 isLogAskedFor = false -- (the map key's version: its panels as the arrow says)
                 ShowUIPanel(WorldMapFrame)
                 MapDock.apply()
@@ -1498,13 +1568,34 @@ function MapDock.create()
     local screenWatcher = CreateFrame("Frame")
     screenWatcher:RegisterEvent("DISPLAY_SIZE_CHANGED")
     screenWatcher:RegisterEvent("UI_SCALE_CHANGED")
-    screenWatcher:SetScript("OnEvent", function()
+    screenWatcher:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+    screenWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+    screenWatcher:SetScript("OnEvent", function(_, event)
+        if event == "ZONE_CHANGED_NEW_AREA" then
+            if WorldMapFrame and WorldMapFrame:IsShown() then
+                MapDock.followPlayer()
+            else
+                notePlayerMap()
+            end
+            return
+        end
+        if event == "PLAYER_REGEN_ENABLED" then
+            if isCombatApplyPending then
+                isCombatApplyPending = false
+                MapDock.apply()
+            end
+            return
+        end
+        if not (WorldMapFrame and WorldMapFrame:IsShown()) then
+            return
+        end
         if C_Timer then
             C_Timer.After(0, MapDock.apply) -- once the game has laid its own windows out for the new size
         else
             MapDock.apply()
         end
     end)
+    notePlayerMap()
     MapDock.apply()
 end
 

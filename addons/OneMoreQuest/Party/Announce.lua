@@ -63,6 +63,10 @@ end
 
 ---Looks at the quest log again and tells the group what moved since the last look.
 function Announce.check()
+    if not (ns.settings.shouldAnnounceReady or ns.settings.shouldAnnounceObjectives) then
+        lastSeen = nil -- when switched back on later, the first look snapshots cleanly without announcing old news
+        return
+    end
     local isFirstLook = lastSeen == nil
     local seen = {}
     for _, questId in ipairs(ns.QuestState.getLogQuestIds()) do
