@@ -1,7 +1,7 @@
 ## Interface: 16001
-## Title: OneMoreQuest|cFF00FF00 v0.21.1|r
+## Title: OneMoreQuest|cFF00FF00 v0.21.2|r
 ## Notes: Just one more quest: a quest log beside the map, a tracker grouped by zone, and map marks showing where to go. Built on QuestieDB.
-## Version: 0.21.1
+## Version: 0.21.2
 ## Category: Quests
 ## Category-deDE: Quests
 ## Category-esES: Misiones
@@ -147,6 +147,7 @@ Integrations\TomTom.lua
 Integrations\Auctionator.lua
 Integrations\TnnysMobLoot.lua
 Integrations\LeatrixMaps.lua
+Integrations\ShortestPathForever.lua
 Integrations\MapUtils.lua
 Integrations\OpenMap.lua
 Integrations\ForeverDungeonJournal.lua

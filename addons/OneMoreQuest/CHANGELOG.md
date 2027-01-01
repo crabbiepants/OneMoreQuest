@@ -2,7 +2,26 @@
 
 What changed in each version of OneMoreQuest. A release takes its notes from its own section here.
 
+## 0.22.0
+
+**New**
+
+- Untracked quests can have their marks on the map and the minimap too, for when your log holds more quests than you can track: each its mark alone, while areas and spawn markers stay with the quests you track. Off until you switch it on: Settings, Map and minimap, Mark untracked quests too. Thanks to the players who asked.
+- What the rest of a quest's chain gives, and the reward at its end, can stand at the top of the quest's page, to see at once whether a chain is worth it. Off until you switch it on: Settings, Quest window, Chain rewards at the top. Thanks to the player who asked.
+- The tracker's text has a fourth outline, Sharp: thin, with a cleaner edge, drawn with the game's Slug lettering. Settings, Tracker, Text, Outline. Thanks to xtrocata.
+
+**Fixed**
+
+- A reward whose item the game had not loaded yet was left off the quest's page and its chain's rewards, and often never came. It is listed at once now, and filled in as the game sends it. This should bring back the items to choose from at the end of chains such as The Legend of Stalvan and Calm Before the Storm. Thanks to the players who reported it.
+- With a controller, the left stick walks your character again after you open a quest from the map: the map's cursor, out of sight, kept the stick until the map was closed. Thanks to malfrus7.
+- With the map and the quest log on the same key, one of them with a modifier (M and Shift-M), the map's key opens the map at the size you left it. It was taken for the quest log's key, so a full-screen map always opened small.
+- Shortest Path Forever's Nearby services show beside the map again: its page opens in the game's own quest panel, which OneMoreQuest keeps closed. The quest window makes way while the page is open (the map's or the minimap's tracking menu, Nearby services, or /spfnear) and comes back with the Quests tab, the arrow on the map, or the map opened again. Thanks to Rhyaz and the other players who reported it.
+
 ## 0.21.2
+
+**Changed**
+
+- Shift-click on a quest in the tracker untracks it. While you are typing in chat it links the quest in your message, as before; Share to chat in its right-click menu links it at any time. Thanks to the player who asked.
 
 **New**
 
@@ -20,6 +39,8 @@ What changed in each version of OneMoreQuest. A release takes its notes from its
 - A party member with Questie on a quest that has nothing to count, only something to hand in (a letter to deliver), shows as ready to turn in, not as 0% done.
 - Party members show on their quests, in the tracker, its tooltips and the quest's page, whenever the game lists their progress, even where the game's other check said they weren't on it. Their rows are found by who they are, not by their name's spelling, so a member from another realm gets their counts too. In a fight, when the game keeps a row secret, only that row's count is unknown.
 - Spoilers that keep the map's fog (every preset but Guide) now hide quest givers in a zone you have never set foot in: such a zone counted as explored, so its "!" all showed.
+- With a controller (the game's Gamepad UI), closing the map with B should no longer get OneMoreQuest blamed for a blocked action ("tried to call the protected function SetPreferredGamepadInteractTarget"). The quest window no longer asks the game to make room beside the map there, which tainted the game's own closing of it. Thanks to the player who reported it.
+- No more error from the holiday calendar when the game keeps its entries secret ("attempt to compare field 'calendarType'"): what was read of it before stays, else the holidays go by their usual days. Thanks to DeadlyDimi.
 
 ## 0.21.1
 

@@ -183,6 +183,41 @@ function QuestState.getShownOnMapQuestIds()
     return questIds
 end
 
+---@return boolean isMarkOnly A quest whose mark alone the maps show, no area and no spawn: one of the log neither
+---tracked nor ready to hand in, while the player has those marked too (shouldMarkUntrackedQuests)
+function QuestState.isMarkOnly(questId)
+    if not (ns.settings.shouldMarkUntrackedQuests and QuestState.areLogQuestsMarked()) then
+        return false
+    end
+    if QuestState.getWatchNumbers()[questId] or not QuestState.isInLog(questId) then
+        return false
+    end
+    local quest = QuestState.getQuest(questId)
+    return quest ~= nil and not quest.isComplete
+end
+
+---@param focusedQuestId number? The quest in focus, which has its mark even where nothing else would show it
+---@return number[] questIds The quests with a mark on the map and the minimap: those shown there in full
+---(getShownOnMapQuestIds), then those with their mark alone (isMarkOnly), then the one in focus. Each once.
+function QuestState.getMarkedQuestIds(focusedQuestId)
+    local questIds = QuestState.getShownOnMapQuestIds()
+    local isFocusedListed = false
+    if ns.settings.shouldMarkUntrackedQuests then
+        for _, questId in ipairs(QuestState.getLogQuestIds()) do
+            if QuestState.isMarkOnly(questId) then
+                questIds[#questIds + 1] = questId
+            end
+        end
+    end
+    for _, questId in ipairs(questIds) do
+        isFocusedListed = isFocusedListed or questId == focusedQuestId
+    end
+    if not isFocusedListed and QuestState.isShownOnMapForFocusOnly(focusedQuestId) then
+        questIds[#questIds + 1] = focusedQuestId
+    end
+    return questIds
+end
+
 ---@return boolean isForFocusOnly A quest of the log the maps show only while it is in focus: one not tracked, selected
 ---in the quest list or followed. Never while the log's quests are left to the game's markers.
 function QuestState.isShownOnMapForFocusOnly(questId)
@@ -217,12 +252,16 @@ end
 -- a few tables each. Only once frames run (in the tests every asking is fresh).
 local questReads = {}
 
----@return boolean isWordsOnly The row only repeats what the quest asks, word for word as the database has it: the
----game lists such a row for a quest with nothing to count (The Gordunni Scroll's "Bring the Gordunni Scroll to Rok
----Orhan in Camp Mojache."). Nobody has a count for it: it is done when the quest is handed in.
-local function isWordsOnlyRow(questId, label)
-    local texts = ns.Database.getQuestField(questId, "objectivesText")
-    return type(texts) == "table" and label ~= "" and label == table.concat(texts, " ")
+---@return boolean isWordsOnly The row only says what the quest asks: the game lists one such row, the quest's own
+---words, for a quest the database gives nothing to count and no event to bring about (The Gordunni Scroll's "Bring
+---the Gordunni Scroll to Rok Orhan in Camp Mojache."). Nobody has a count for it: it is done when the quest is
+---handed in. Told by the data, not by the words, which are in the client's language.
+local function isWordsOnlyRow(questId, text, rowCount)
+    if rowCount ~= 1 or type(text) ~= "string" or text == "" or QuestState.getObjectiveLabel(text) ~= text then
+        return false -- (several rows, or a count in it: something to count)
+    end
+    local get = ns.Database.getQuestField
+    return next(get(questId, "objectives") or {}) == nil and not get(questId, "triggerEnd")
 end
 
 local function readQuest(questId)
@@ -249,7 +288,7 @@ local function readQuest(questId)
                 fulfilled = objective.numFulfilled or 0,
                 required = objective.numRequired or 0,
             }
-            objectives[#objectives].isWordsOnly = isWordsOnlyRow(questId, objectives[#objectives].label)
+            objectives[#objectives].isWordsOnly = isWordsOnlyRow(questId, objective.text, #gameObjectives)
         end
     end
     local level = C_QuestLog.GetQuestDifficultyLevel and C_QuestLog.GetQuestDifficultyLevel(questId)
@@ -724,11 +763,20 @@ function QuestState.getObjectivesText(questId)
     return english and ns.QuestText.getObjectives(questId, english) or nil
 end
 
+---An item the game has not loaded yet has no name from it: it is listed all the same, by its name in the database, and
+---asked for (Prices.requestItem), its arrival redrawing what shows it. Left out, a chain's prize was missing for good.
 ---@param rewardType string "reward" or "choice", as the game's tooltip names the two kinds
+---@return table[] items
+---@return boolean isLoading Some item's details are still to come
 local function getRewardItems(getCount, getInfo, questId, rewardType)
-    local items = {}
+    local items, isLoading = {}, false
     for index = 1, getCount and getCount(questId) or 0 do
         local name, texture, count, quality, _, itemId = getInfo(index, questId)
+        if not name or name == "" then
+            local hasId = type(itemId) == "number" and itemId > 0
+            name = hasId and ns.Prices.getItemName(itemId) or nil
+            isLoading = isLoading or not (hasId and ns.Prices.isItemMissing(itemId))
+        end
         if name then
             -- The kind, position and quest are what the game's tooltip needs to show the item
             items[#items + 1] = {
@@ -743,7 +791,7 @@ local function getRewardItems(getCount, getInfo, questId, rewardType)
             }
         end
     end
-    return items
+    return items, isLoading
 end
 
 local requestedRewardQuestIds = {} -- [questId] = true while its rewards are asked of the game, "answered" after
@@ -825,7 +873,7 @@ end
 
 ---@return { money: number, experience: number, items: table[], choices: table[], isLoading: boolean } rewards
 ---Money in copper. For a quest not in the log the game has to be asked first; until it answers, isLoading
----is set and the experience comes from the database.
+---is set and the experience comes from the database. It is set too while the game loads one of the items.
 function QuestState.getRewards(questId)
     local isLoading = false
     if not QuestState.isInLog(questId) and HaveQuestRewardData and not HaveQuestRewardData(questId) then
@@ -844,12 +892,14 @@ function QuestState.getRewards(questId)
         -- for a quest the character has outlevelled
         experience = ns.Database.getQuestExperience(questId, UnitLevel and UnitLevel("player") or nil) or 0
     end
+    local items, areItemsLoading = getRewardItems(GetNumQuestLogRewards, GetQuestLogRewardInfo, questId, "reward")
+    local choices, areChoicesLoading = getRewardItems(GetNumQuestLogChoices, GetQuestLogChoiceInfo, questId, "choice")
     return {
         money = GetQuestLogRewardMoney and GetQuestLogRewardMoney(questId) or 0,
         experience = experience,
-        items = getRewardItems(GetNumQuestLogRewards, GetQuestLogRewardInfo, questId, "reward"),
-        choices = getRewardItems(GetNumQuestLogChoices, GetQuestLogChoiceInfo, questId, "choice"),
-        isLoading = isLoading,
+        items = items,
+        choices = choices,
+        isLoading = isLoading or areItemsLoading or areChoicesLoading,
     }
 end
 
